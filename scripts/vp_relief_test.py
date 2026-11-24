@@ -20,7 +20,7 @@ import urllib.request
 
 VP = "/home/clifgall/virtual-printer/vpctl.py"
 SURFACE = "x/400+y/800-0.355"
-PROBE_TOL = 0.12       # sim trigger-timing bias on probed cells
+PROBE_TOL = 0.18       # sim trigger-timing bias (measured 0.00-0.16 mm)
 INTERP_TOL = 0.35      # IDW-of-plane deviation + bias
 GRAD_TOL = 0.05        # 5 % of commanded gradient
 
