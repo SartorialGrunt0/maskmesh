@@ -174,7 +174,11 @@ def plan_probe_path(membership):
     return path
 
 
-def build_fill_plan(base_points, membership, path):
+def coord_lattice(xs, ys, rc):
+    return (xs[rc[1]], ys[rc[0]])
+
+
+def build_fill_plan(base_points, membership, path, grid_xs, grid_ys):
     """Pre-compute, for every masked cell, the anchors used to extrapolate
     its z at finalize time.
 
@@ -185,12 +189,14 @@ def build_fill_plan(base_points, membership, path):
          for a fully-masked row);
       3. 2-D IDW over the 4 nearest kept cells (corner cases).
 
-    Returns {'path': path, 'fill': {(r, c): [(r, c), ...]}}; expansion uses
-    inverse-distance weights between the listed anchors."""
+    The returned plan is COORDINATE-keyed (order-agnostic), because stock
+    bed_mesh walks the lattice SERPENTINE, which does NOT match
+    (row, col) list order:
+      {'path': [(x, y), ...] in path order,
+       'fill': {(x, y): [anchor (x, y), ...]}}"""
     nrows = len(membership)
     ncols = len(membership[0]) if nrows else 0
-    xs = [p[0] for p in base_points[:ncols]]
-    ys = [base_points[r * ncols][1] for r in range(nrows)]
+    xy = lambda rc: coord_lattice(grid_xs, grid_ys, rc)
     fill = {}
     for r in range(nrows):
         for c in range(ncols):
@@ -201,54 +207,48 @@ def build_fill_plan(base_points, membership, path):
             right = next((cc for cc in range(c + 1, ncols)
                           if membership[r][cc]), None)
             if left is not None and right is not None:
-                fill[(r, c)] = [(r, left), (r, right)]
+                fill[xy((r, c))] = [xy((r, left)), xy((r, right))]
                 continue
             above = next((rr for rr in range(r - 1, -1, -1)
                           if membership[rr][c]), None)
             below = next((rr for rr in range(r + 1, nrows)
                           if membership[rr][c]), None)
             if above is not None and below is not None:
-                fill[(r, c)] = [(above, c), (below, c)]
+                fill[xy((r, c))] = [xy((above, c)), xy((below, c))]
                 continue
             # 2-D IDW over the 4 nearest kept cells
-            kept_rc = [(rr, cc) for rr in range(nrows)
-                       for cc in range(ncols) if membership[rr][cc]]
-            d0, d1 = xs[c] if xs else c, ys[r] if ys else r
-            kept_rc.sort(key=lambda rc:
-                         (d0 - xs[rc[1]]) ** 2 + (d1 - ys[rc[0]]) ** 2
-                         if xs and ys else
-                         (c - rc[1]) ** 2 + (r - rc[0]) ** 2)
-            fill[(r, c)] = kept_rc[:4]
-    return {'path': path, 'fill': fill, 'ncols': ncols}
+            kept = [(rr, cc) for rr in range(nrows)
+                    for cc in range(ncols) if membership[rr][cc]]
+            d0, d1 = xy((r, c))
+            kept.sort(key=lambda rc: (d0 - grid_xs[rc[1]]) ** 2
+                                  + (d1 - grid_ys[rc[0]]) ** 2)
+            fill[xy((r, c))] = [xy(rc) for rc in kept[:4]]
+    return {'path': [xy(rc) for rc in path], 'fill': fill}
 
 
 def expand_positions(base_points, plan, positions):
-    """Expand probed results back to full-grid length, aligned to
-    base_points' row-major order (this is what lets stock
-    bed_mesh.probe_finalize run unmodified on the zip/length checks).
+    """Expand probed results back to full-grid length, emitting one entry
+    per base_point IN THE ORDER GIVEN — whatever order stock uses
+    (serpentine included), which is what lets bed_mesh.probe_finalize
+    run unmodified on its zip/length/isclose checks.
 
-    positions: probe z values in `plan['path']` order (len == kept count).
-    Returns list of [x, y, z] — kept cells carry their probed z at
-    coord-identical [x, y] (so stock's isclose(0.5) coord check passes
-    exactly); masked cells carry the inverse-distance-weighted mean of
-    their plan anchors."""
-    ncols = plan['ncols']
-    zmap = {rc: z for rc, z in zip(plan['path'], positions)}
+    positions: probed z values in `plan['path']` order (len == kept
+    count). Kept cells re-emit their z at the coord-identical (x, y), so
+    stock's isclose(0.5) coord check passes exactly; masked cells carry
+    the inverse-distance-weighted mean of their plan anchors."""
+    zmap = dict(zip(plan['path'], positions))
+    fill = plan['fill']
     out = []
-    for idx, (x, y) in enumerate(((p[0], p[1]) for p in base_points)):
-        r, c = divmod(idx, ncols)
-        if (r, c) in zmap:
-            out.append([x, y, zmap[(r, c)]])
+    for p in base_points:
+        xy = (p[0], p[1])
+        if xy in zmap:
+            out.append([xy[0], xy[1], zmap[xy]])
             continue
-        anchors = plan['fill'][(r, c)]
         num = den = 0.0
-        for (ar, ac) in anchors:
-            ax = base_points[ar * ncols + ac][0]
-            ay = base_points[ar * ncols + ac][1]
-            d = math.hypot(x - ax, y - ay)
-            w = 1.0 / d if d > 1e-9 else 1e9
-            num += w * zmap[(ar, ac)]
+        for a in fill[xy]:
+            d = math.hypot(xy[0] - a[0], xy[1] - a[1])
+            w = 1e9 if d <= 1e-9 else 1.0 / d
+            num += w * zmap[a]
             den += w
-        out.append([x, y, num / den])
+        out.append([xy[0], xy[1], num / den])
     return out
-

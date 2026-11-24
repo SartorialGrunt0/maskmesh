@@ -158,7 +158,7 @@ def test_expand_all_kept_identity():
     base_points = [[x, y] for y in ys for x in xs]  # row-major stock order
     m = [[True, True], [True, True]]
     path = plan_probe_path(m)
-    plan = build_fill_plan(base_points, m, path)
+    plan = build_fill_plan(base_points, m, path, xs, ys)
     # probed z in path order
     zs = [float(10 * r + c) for (r, c) in path]
     out = expand_positions(base_points, plan, zs)
@@ -176,7 +176,7 @@ def test_expand_fill_row_anchors():
     base_points = [[x, y] for y in ys for x in xs]
     m = [[True, False, True]]
     path = plan_probe_path(m)
-    plan = build_fill_plan(base_points, m, path)
+    plan = build_fill_plan(base_points, m, path, xs, ys)
     zs = [1.0, 3.0]  # z at (0,0)=1.0, (2,0)=3.0 (arbitrary distinct)
     out = expand_positions(base_points, plan, zs)
     assert out[0][2] == 1.0
@@ -192,7 +192,7 @@ def test_expand_idw_fallback_all_masked_row():
     base_points = [[x, y] for y in ys for x in xs]
     m = [[True, True], [False, False], [True, True]]
     path = plan_probe_path(m)
-    plan = build_fill_plan(base_points, m, path)
+    plan = build_fill_plan(base_points, m, path, xs, ys)
     zs = [float(i) for i in range(len(path))]
     out = expand_positions(base_points, plan, zs)
     # masked row z must be strictly between row0 and row2 values (weighted mean)
@@ -207,7 +207,7 @@ def test_expand_length_invariant():
     base_points = [[x, y] for y in ys for x in xs]
     m = [[True, False, True], [False, True, False]]
     path = plan_probe_path(m)
-    plan = build_fill_plan(base_points, m, path)
+    plan = build_fill_plan(base_points, m, path, xs, ys)
     zs = [5.0] * len(path)
     out = expand_positions(base_points, plan, zs)
     assert len(out) == len(xs) * len(ys)
@@ -222,3 +222,26 @@ def test_build_membership_over_grid_lattice():
     assert m == [[True] * 3 + [False],
                  [True] * 3 + [False],
                  [True] * 3 + [False]]
+
+
+def test_expand_follows_serpentine_base_points():
+    # THE order-independence invariant: stock bed_mesh walks the lattice
+    # serpentine; expansion output MUST align index-for-index with the
+    # base_points list it was given, whatever order that list is in.
+    xs = [0.0, 1.0, 2.0]
+    ys = [0.0, 1.0]
+    base_points = [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0],
+                   [2.0, 1.0], [1.0, 1.0], [0.0, 1.0]]  # row 1 reversed
+    m = [[True, True, True], [True, True, True]]
+    path = plan_probe_path(m)  # row-major (r,c) order -- NOT serpentine
+    plan = build_fill_plan(base_points, m, path, xs, ys)
+    zs = [7.0, 8.0, 9.0, 10.0, 11.0, 12.0]  # keyed to path order
+    out = expand_positions(base_points, plan, zs)
+    # output coordinates must mirror base_points order exactly
+    assert [[p[0], p[1]] for p in out] == [[p[0], p[1]] for p in base_points]
+    # ...and each z must land on its own coordinate, not its path slot
+    by_rc = {(r, c): zs[i] for i, (r, c) in enumerate(path)}
+    for p in out:
+        col = xs.index(p[0])
+        row = ys.index(p[1])
+        assert p[2] == by_rc[(row, col)]
