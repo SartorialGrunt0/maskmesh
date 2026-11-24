@@ -43,7 +43,8 @@ def polygon_path(poly, z):
     pts = poly + [poly[0]]
     return [f"G1 X{pts[0][0]:.3f} Y{pts[0][1]:.3f} F6000",
             f"G1 Z{z:.3f} F600"] + \
-           [f"G1 X{q[0]:.3f} Y{q[1]:.3f} E1" for q in pts[1:]]
+           [f"G1 X{q[0]:.3f} Y{q[1]:.3f} E{0.047 * math.dist(prev, q):.4f}"
+            for prev, q in zip(pts, pts[1:])]
 
 
 def build(shapes, layers=3, layer_h=0.2):
@@ -61,9 +62,14 @@ def build(shapes, layers=3, layer_h=0.2):
         out.append(f"G1 Z{z:.3f} F600")
         for name, poly in shapes:
             out.append(f"EXCLUDE_OBJECT_START NAME={name}")
-            for p in poly + [poly[0]]:
-                e += 1
-                out.append(f"G1 X{p[0]:.3f} Y{p[1]:.3f} E{e:.4f}")
+            prev = None
+            for q in poly + [poly[0]]:
+                if prev is not None:
+                    e += 0.047 * math.dist(prev, q)
+                    out.append(f"G1 X{q[0]:.3f} Y{q[1]:.3f} E{e:.4f}")
+                else:
+                    out.append(f"G1 X{q[0]:.3f} Y{q[1]:.3f}")
+                prev = q
             out.append(f"EXCLUDE_OBJECT_END NAME={name}")
     out += ["G1 Z10 F600", "M104 S0", "M140 S0", "M84"]
     return "\n".join(out) + "\n"
