@@ -25,7 +25,7 @@ def objects_from_gcode(path):
     return objs
 
 
-def stock_adaptive(objects_xy, mesh_min, mesh_max, count, margin=2.0):
+def stock_adaptive(objects_xy, mesh_min, mesh_max, count, margin=0.0):
     """Mirror bed_mesh.py set_adaptive_mesh bounds/counts exactly."""
     xs = [p[0] for poly in objects_xy for p in poly]
     ys = [p[1] for poly in objects_xy for p in poly]

@@ -74,7 +74,14 @@ less of the bed.
   mid-print re-level use, but a masked cell over a steep unmeasured
   gradient is the residual risk class.
 * `mask_margin` default (2 mm) is provisional — freeze against real
-  Orca silhouettes before shipping.
+  Orca silhouettes before shipping. (Note: distinct from stock
+  `adaptive_margin`, which defaults to 0 on current Klipper — the
+  adaptive bbox hugs the polygons; MaskMesh's margin is the mask's own
+  dilation on top of that lattice.)
+* Minimum-coverage floor: an object small enough to sit entirely
+  between lattice points keeps its nearest cell (found via the
+  synthetic corner-circle corpus — without this, sparse lattices probe
+  nothing under the part).
 * Cells are *kept or dropped whole*: partial cell coverage uses the
   margin rule, not area weighting (area weighting is a v2 candidate).
 
