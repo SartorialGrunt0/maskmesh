@@ -39,7 +39,8 @@ def wait_ready(limit=30):
     for _ in range(limit):
         try:
             with urllib.request.urlopen("http://localhost:7125/printer/info") as r:
-                st = json.load(r)["result"]["status"]["klippy_state"]
+                res = json.load(r)["result"]
+                st = res.get("state") or res.get("status", {}).get("klippy_state")
         except Exception:
             st = None
         if st == "ready":
