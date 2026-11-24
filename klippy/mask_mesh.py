@@ -145,7 +145,6 @@ class MaskMesh:
         orig_update_config = bmc.update_config
         orig_set_adaptive = bmc.set_adaptive_mesh
         orig_generate = pm.generate_points
-        orig_finalize = bmc.probe_finalize
 
         def update_config_wrapper(gcmd):
             method = gcmd.get('METHOD', 'automatic').lower()
@@ -168,17 +167,27 @@ class MaskMesh:
             self._apply_mask(pm)
             return res
 
-        def probe_finalize_wrapper(positions):
+        # bed_mesh wires probe_finalize into ProbePointsHelper as a BOUND
+        # method at config init — patching bmc.probe_finalize is invisible
+        # to the probe path (verified the hard way). The helper attribute
+        # is the real seam; bed_mesh never reassigns it.
+        fc = pm.probe_helper.finalize_callback
+        if getattr(fc, '__name__', None) != 'probe_finalize' \
+                or getattr(fc, '__self__', None) is not bmc:
+            raise self.printer.config.error(
+                "mask_mesh: unexpected finalize registrant on probe helper")
+        bmc.update_config = update_config_wrapper
+        bmc.set_adaptive_mesh = set_adaptive_wrapper
+        pm.generate_points = generate_points_wrapper
+
+        def finalize_shim(positions):
             plan = self._plan
             self._plan = None
             if plan is not None:
                 positions = self._expand(plan, pm, positions)
-            return orig_finalize(positions)
+            return fc(positions)
 
-        bmc.update_config = update_config_wrapper
-        bmc.set_adaptive_mesh = set_adaptive_wrapper
-        pm.generate_points = generate_points_wrapper
-        bmc.probe_finalize = probe_finalize_wrapper
+        pm.probe_helper.finalize_callback = finalize_shim
         ver = getattr(self.printer, 'get_klippy_git_version', lambda: '')()
         if not any(str(ver).startswith(h) for h in KNOWN_GOOD):
             logging.warning(
