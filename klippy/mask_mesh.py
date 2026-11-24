@@ -225,14 +225,20 @@ class MaskMesh:
         for _ in range(3):
             membership = mg.build_membership(xs, ys, self._polygons,
                                              margin)
+            forced = mg.ensure_min_coverage(membership, xs, ys,
+                                            self._polygons, margin)
+            if forced:
+                self._respond("min-coverage: %d nearest cell(s) kept"
+                              " for object(s) between lattice points"
+                              % len(forced))
             path = mg.plan_probe_path(membership)
             if len(path) >= 3:
                 break
             self._respond("kept %d cells (<3) — growing margin to %.2f"
                           % (len(path), margin * 1.5))
             margin *= 1.5
-        if len(path) < 3:
-            self._respond("still <3 cells after margin growth — full grid")
+        if len(path) < 1:
+            self._respond("no cells at all — full grid")
             return
         plan = mg.build_fill_plan(base, membership, path, xs, ys)
         if len(plan['path']) == len(base):

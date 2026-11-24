@@ -98,6 +98,39 @@ def build_membership(grid_xs, grid_ys, polygons, margin=0.0):
     return rows
 
 
+def ensure_min_coverage(membership, grid_xs, grid_ys, polygons, margin=0.0):
+    """Floor: every object must keep at least one lattice cell. An
+    object entirely between lattice points (small part, coarse adapted
+    lattice) would otherwise probe nothing under it. Coverage is checked
+    PER OBJECT (union coverage by a neighbour doesn't count). Returns
+    the list of forced (row, col) cells; membership is updated in
+    place."""
+    forced = []
+    for poly in polygons:
+        covered = False
+        best = None
+        for r, y in enumerate(grid_ys):
+            for c, x in enumerate(grid_xs):
+                if point_in_polygon(x, y, poly):
+                    covered = True
+                    break
+                if margin > 0.0 and \
+                        dist_to_polygons(x, y, [poly]) <= margin + 1e-9:
+                    covered = True
+                    break
+                d = dist_to_polygons(x, y, [poly])
+                if best is None or d < best[0] - 1e-9:
+                    best = (d, r, c)
+            if covered:
+                break
+        if not covered:
+            assert best is not None
+            d, r, c = best
+            membership[r][c] = True
+            forced.append((r, c))
+    return forced
+
+
 def build_membership_multi(grid_xs, grid_ys, objects, margin=0.0):
     """Same, over a list of (polygon, holes) object rings. Evaluated
     per-object and unioned: a hole inside one object may be filled by

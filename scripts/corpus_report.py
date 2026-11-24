@@ -8,7 +8,8 @@ import re
 import sys
 
 sys.path.insert(0, __file__.rsplit("/", 2)[0])
-from mask_geometry import build_membership_multi  # noqa: E402
+from mask_geometry import (build_membership, ensure_min_coverage,  # noqa: E402
+                         plan_probe_path)
 
 DEFINE_RE = re.compile(
     r"EXCLUDE_OBJECT_DEFINE\s+NAME=(\S+)\s+POLYGON=(\[\[.*?\]\])")
@@ -54,8 +55,19 @@ def main(paths, margin=2.0, mesh_min=(30, 30), mesh_max=(270, 270),
         polys = [poly for _, poly in objs]
         amin, amax, cnt = stock_adaptive(polys, mesh_min, mesh_max, count)
         gx, gy = lattice(amin, amax, cnt)
-        mem = build_membership_multi(gx, gy, [(p, ()) for p in polys], margin)
-        kept = sum(sum(r) for r in mem)
+        # same rule the shipped extra applies: membership + min-coverage
+        # floor, with margin growth while the path is under 3 cells
+        m = margin
+        for _ in range(3):
+            mem = build_membership(gx, gy, polys, m)
+            ensure_min_coverage(mem, gx, gy, polys, m)
+            kept = len(plan_probe_path(mem))
+            if kept >= 3:
+                break
+            m *= 1.5
+        else:
+            if kept < 1:
+                kept = cnt[0] * cnt[1]      # full-grid fallback
         ad = cnt[0] * cnt[1]
         name = path.split("/")[-1]
         print(f"{name:28} {len(objs):<4} {ad:>9} {kept:>5}"
