@@ -37,12 +37,17 @@ def console(n):
 def wait_ready(limit=30):
     import time
     for _ in range(limit):
-        out = console(3)
-        if "Printer is ready" in out:
+        try:
+            with urllib.request.urlopen("http://localhost:7125/printer/info") as r:
+                st = json.load(r)["result"]["status"]["klippy_state"]
+        except Exception:
+            st = None
+        if st == "ready":
             return True
-        if "Shutdown" in out or "error" in out.lower():
-            print(out[-1500:])
-            return False
+        if st in ("shutdown", "startup"):
+            if st == "shutdown":
+                print(console(6))
+                return False
         time.sleep(2)
     return False
 
