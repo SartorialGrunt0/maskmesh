@@ -46,6 +46,23 @@ less of the bed.
 
 ## Layout
 
+## Install (real printers)
+
+```bash
+./install.sh                      # install or upgrade
+./install.sh uninstall            # remove cleanly
+./install.sh --klipper-dir DIR --config-dir DIR   # non-default layout
+```
+
+Copies the extra into `klippy/extras`, drops the settings config under
+`config/maskmesh/`, and adds an include line to `printer.cfg` inside a
+`BEGIN/END-MASKMESH-INSTALL` marker block (idempotent; a one-time
+`printer.cfg.maskmesh-bak` is taken; uninstall restores `printer.cfg`
+byte-identical). Aborts early if the installed `bed_mesh.py` lacks a
+seam we wrap; klippy startup re-verifies signatures for real.
+
+## Layout
+
 | path | what |
 |---|---|
 | `mask_geometry.py` | pure geometry: PIP, margin, membership, path planning, fill plan, expansion (coordinate-normalized keys) |
