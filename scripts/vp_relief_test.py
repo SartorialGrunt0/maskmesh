@@ -17,7 +17,7 @@ import urllib.request
 
 VP = "/home/clifgall/virtual-printer/vpctl.py"
 SURFACE = "x/400+y/800-0.355"          # 0 at (140, 140)
-PROBE_TOL = 1e-6
+PROBE_TOL = 0.02   # simulator trigger quantization (~mm_per_step)
 INTERP_TOL = 0.15
 
 
