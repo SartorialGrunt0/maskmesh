@@ -245,3 +245,27 @@ def test_expand_follows_serpentine_base_points():
         col = xs.index(p[0])
         row = ys.index(p[1])
         assert p[2] == by_rc[(row, col)]
+
+
+def test_expand_survives_serpentine_float_noise():
+    # stock computes the same column as min_x + j*dist in forward rows and
+    # max_x - j*dist in reverse rows; those differ by float noise. Plan
+    # keys must match either spelling.
+    m = [[True, False], [False, True]]
+    xs = [0.0, 193.32]
+    ys = [0.0, 38.33]
+    path = plan_probe_path(m)
+    plan = build_fill_plan([], m, path, xs, ys)
+    # base_points spell x as 193.32000000000002 (min+j*dist) in row 0 and
+    # 193.31999999999997 (max-j*dist) in row 1
+    base_points = [[0.0, 0.0], [193.32000000000002, 0.0],
+                   [193.31999999999997, 38.33], [0.0, 38.33]]
+    out = expand_positions(base_points, plan, [1.0, 2.0])
+    assert out[0][2] == 1.0                  # kept, forward row
+    assert out[2][2] == 2.0                  # kept, REVERSE row (noisy x)
+    # masked cells get IDW (1/d) means of the two kept anchors
+    w_near, w_far = 1/38.33, 1/193.32
+    assert out[1][2] == pytest.approx(
+        (w_near*2.0 + w_far*1.0) / (w_near + w_far))
+    assert out[3][2] == pytest.approx(
+        (w_near*1.0 + w_far*2.0) / (w_near + w_far))

@@ -175,7 +175,15 @@ def plan_probe_path(membership):
 
 
 def coord_lattice(xs, ys, rc):
-    return (xs[rc[1]], ys[rc[0]])
+    return norm_xy(xs[rc[1]], ys[rc[0]])
+
+
+def norm_xy(x, y):
+    """Canonical key for a lattice coordinate. Stock bed_mesh computes
+    the same column twice via min_x + j*dist and max_x - j*dist, which
+    differ by ~1e-13 (serpentine float noise); 1e-4 rounding collapses
+    that noise while staying far finer than any real spacing (>=1mm)."""
+    return (round(x, 4), round(y, 4))
 
 
 def build_fill_plan(base_points, membership, path, grid_xs, grid_ys):
@@ -236,19 +244,20 @@ def expand_positions(base_points, plan, positions):
     count). Kept cells re-emit their z at the coord-identical (x, y), so
     stock's isclose(0.5) coord check passes exactly; masked cells carry
     the inverse-distance-weighted mean of their plan anchors."""
-    zmap = dict(zip(plan['path'], positions))
+    zmap = {norm_xy(*pt): z for pt, z in zip(plan['path'], positions)}
     fill = plan['fill']
     out = []
     for p in base_points:
         xy = (p[0], p[1])
-        if xy in zmap:
-            out.append([xy[0], xy[1], zmap[xy]])
+        key = norm_xy(*xy)
+        if key in zmap:
+            out.append([xy[0], xy[1], zmap[key]])
             continue
         num = den = 0.0
-        for a in fill[xy]:
+        for a in fill[key]:
             d = math.hypot(xy[0] - a[0], xy[1] - a[1])
             w = 1e9 if d <= 1e-9 else 1.0 / d
-            num += w * zmap[a]
+            num += w * zmap[norm_xy(*a)]
             den += w
         out.append([xy[0], xy[1], num / den])
     return out
