@@ -36,6 +36,32 @@ def run(*cmds, timeout=400, retries=2):
     sys.exit(f"vpctl run failed:\n{r.stdout if r else ''}\n{r.stderr if r else ''}")
 
 
+def run_detached(cmd, done_pat, timeout=600):
+    """Fire a long gcode without the vpctl sync wait; completion is
+    asserted from klippy.log (POST may block past vpctl's 120 s cap)."""
+    def count():
+        r = subprocess.run(
+            ["sg", "docker", "-c",
+             "docker exec virtual-printer grep -ac 'Mesh Bed Leveling Complete' "
+             "/home/printer/printer_data/logs/klippy.log"],
+            capture_output=True, text=True, timeout=30)
+        return int(r.stdout.strip() or 0)
+    before = count()
+    subprocess.run([sys.executable, VP, "run", cmd],
+                   capture_output=True, text=True, timeout=90)
+    import time
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        time.sleep(5)
+        if count() > before:
+            assert wait_ready(), f"{cmd} finished in shutdown"
+            return
+        with urllib.request.urlopen("http://localhost:7125/printer/info") as r:
+            st = json.load(r)["result"].get("state")
+        if st == "shutdown":
+            print(console(8)); sys.exit(f"{cmd} -> shutdown")
+
+
 def console(n):
     r = subprocess.run([sys.executable, VP, "console", "-n", str(n)],
                        capture_output=True, text=True, timeout=60)
@@ -76,8 +102,7 @@ def main():
     run(f"SET_SIM_BED SURFACE=\"{SURFACE}\"")
 
     # plane sanity: full-grid calibrate first, everything must lie on it
-    run("BED_MESH_CALIBRATE", timeout=400)
-    assert wait_ready(), "baseline calibrate failed"
+    run_detached("BED_MESH_CALIBRATE", "Mesh Bed Leveling Complete")
     st = bed_status()
     m0 = st["probed_matrix"]
     mn, mx = st["mesh_min"], st["mesh_max"]
@@ -91,8 +116,7 @@ def main():
 
     run("EXCLUDE_OBJECT_DEFINE NAME=part "
         "POLYGON=[[60,60],[100,60],[100,100],[60,100]]")
-    run("BED_MESH_CALIBRATE ADAPTIVE=1", timeout=400)
-    assert wait_ready(), "calibrate failed"
+    run_detached("BED_MESH_CALIBRATE ADAPTIVE=1", "Mesh Bed Leveling Complete")
 
     st = bed_status()
     m = st["probed_matrix"]
