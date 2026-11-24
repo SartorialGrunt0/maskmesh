@@ -70,7 +70,9 @@ def bed_status():
 def main():
     print("=== relief bed end-to-end ===")
     assert wait_ready(), "printer not ready"
-    run("G28 X", "G28 Y", "G28 Z")
+    run("G4 P100")                      # warm the post-boot first-call stall
+    for ax in ("X", "Y", "Z"):          # one POST each: vpctl waits 120 s max
+        run(f"G28 {ax}")
     run(f"SET_SIM_BED SURFACE=\"{SURFACE}\"")
 
     # plane sanity: full-grid calibrate first, everything must lie on it
