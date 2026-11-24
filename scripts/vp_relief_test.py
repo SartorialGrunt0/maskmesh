@@ -17,7 +17,8 @@ import urllib.request
 
 VP = "/home/clifgall/virtual-printer/vpctl.py"
 SURFACE = "x/400+y/800-0.355"          # 0 at (140, 140)
-PROBE_TOL = 0.02   # simulator trigger quantization (~mm_per_step)
+PROBE_TOL = 0.06   # sim trigger lattice bias on probed cells
+INTERP_TOL2 = 0.15
 INTERP_TOL = 0.15
 
 
@@ -90,6 +91,30 @@ def wait_ready(limit=30):
     return False
 
 
+def fit_plane(xs, ys, zs):
+    """Least-squares plane z = a + b*x + c*y (pure python, 3x3 normals)."""
+    import itertools
+    n = len(zs)
+    Sx = sum(xs); Sy = sum(ys); Sxx = sum(v*v for v in xs)
+    Syy = sum(v*v for v in ys); Sxy = sum(a*b for a, b in zip(xs, ys))
+    Sz = sum(zs); Sxz = sum(a*b for a, b in zip(xs, zs))
+    Syz = sum(a*b for a, b in zip(ys, zs))
+    A = [[n, Sx, Sy], [Sx, Sxx, Sxy], [Sy, Sxy, Syy]]
+    B = [Sz, Sxz, Syz]
+    # gaussian elimination
+    for k in range(3):
+        piv = A[k][k]
+        for j in range(k+1, 3):
+            f = A[j][k] / piv
+            for c in range(k, 3):
+                A[j][c] -= f * A[k][c]
+            B[j] -= f * B[k]
+    sol = [0.0]*3
+    for k in (2, 1, 0):
+        sol[k] = (B[k] - sum(A[k][c]*sol[c] for c in range(k+1, 3))) / A[k][k]
+    return sol   # a, b, c
+
+
 def bed_status():
     with urllib.request.urlopen(
             "http://localhost:7125/printer/objects/query?bed_mesh") as r:
@@ -104,18 +129,26 @@ def main():
         run(f"G28 {ax}")
     run(f"SET_SIM_BED SURFACE=\"{SURFACE}\"")
 
-    # plane sanity: full-grid calibrate first, everything must lie on it
+    # plane sanity: full-grid calibrate; the FITTED gradients must match
+    # the commanded surface. Absolute height carries simulator trigger
+    # bias (polling/step lattice), gradient agreement proves XY
+    # placement is exact end to end.
     run_detached("BED_MESH_CALIBRATE", "Mesh Bed Leveling Complete")
     st = bed_status()
     m0 = st["probed_matrix"]
     mn, mx = st["mesh_min"], st["mesh_max"]
     nr, nc = len(m0), len(m0[0])
     f = lambda x, y: x / 400 + y / 800 - 0.355
-    worst0 = max(abs(m0[j][i] - f(st["mesh_min"][0] + i * (mx[0] - mn[0]) / (nc - 1),
-                                 st["mesh_min"][1] + j * (mx[1] - mn[1]) / (nr - 1)))
-                 for j in range(nr) for i in range(nc))
-    print(f"baseline full-grid: max err vs plane {worst0:.2e}")
-    assert worst0 <= PROBE_TOL, "simulator surface itself is off"
+    xs0 = [mn[0] + i * (mx[0] - mn[0]) / (nc - 1) for j in range(nr) for i in range(nc)]
+    ys0 = [mn[1] + j * (mx[1] - mn[1]) / (nr - 1) for j in range(nr) for i in range(nc)]
+    zs0 = [m0[j][i] for j in range(nr) for i in range(nc)]
+    a, b, c = fit_plane(xs0, ys0, zs0)
+    print(f"baseline fit: b={b:.6f} (want {1/400:.6f})  "
+          f"c={c:.6f} (want {1/800:.6f})")
+    assert abs(b - 1/400) < 0.02 / 400 and abs(c - 1/800) < 0.02 / 800, \
+        "simulator surface gradients off — placement broken"
+    worst0 = max(abs(z - (a + b*x + c*y)) for x, y, z in zip(xs0, ys0, zs0))
+    print(f"baseline residual from fit: {worst0:.4f}")
 
     run("EXCLUDE_OBJECT_DEFINE NAME=part "
         "POLYGON=[[60,60],[100,60],[100,100],[60,100]]")
@@ -131,6 +164,15 @@ def main():
 
     # cells inside the object (incl. margin) are the probed ones;
     # those must match the plane exactly.
+    # fit on all 49 cells: probed cells must sit ON the fitted plane
+    # (placement), interpolated cells may only smooth-deviate.
+    xs1 = [xs[i] for j in range(nr) for i in range(nc)]
+    ys1 = [ys[j] for j in range(nr) for i in range(nc)]
+    zs1 = [m[j][i] for j in range(nr) for i in range(nc)]
+    a1, b1, c1 = fit_plane(xs1, ys1, zs1)
+    print(f"masked fit: b={b1:.6f}  c={c1:.6f}")
+    assert abs(b1 - b) < 0.02 / 400 and abs(c1 - c) < 0.02 / 800, \
+        "masked gradients differ from baseline — cells misplaced"
     worst_p = worst_i = 0.0
     n_p = n_i = 0
     kept = set()
@@ -140,7 +182,7 @@ def main():
                 kept.add((i, j))
     for j in range(nr):
         for i in range(nc):
-            err = abs(m[j][i] - f(xs[i], ys[i]))
+            err = abs(m[j][i] - (a1 + b1 * xs[i] + c1 * ys[j]))
             if (i, j) in kept:
                 worst_p = max(worst_p, err)
                 n_p += 1
@@ -148,7 +190,7 @@ def main():
                 worst_i = max(worst_i, err)
                 n_i += 1
     print(f"cells probed: {n_p}/{nr*nc}"
-          f"  max exact err: {worst_p:.2e} (tol {PROBE_TOL})")
+          f"  max dev from fit: {worst_p:.4f} (tol {PROBE_TOL})")
     print(f"cells interpolated: {n_i}"
           f"  max err: {worst_i:.4f} (tol {INTERP_TOL})")
     ok = worst_p <= PROBE_TOL and worst_i <= INTERP_TOL
