@@ -22,6 +22,7 @@ import tempfile
 MARK = "# --- maskmesh: ProbeSwitch"
 CLS = '''
 import math as _mm_math
+import os as _mm_os
 
 SIMBED_FILE = "/home/printer/printer_data/variables.cfg"
 
@@ -34,8 +35,8 @@ class _SimBed:
 
     def offset(self, x, y):
         try:
-            m = os.stat(SIMBED_FILE).st_mtime
-        except OSError:
+            m = _mm_os.stat(SIMBED_FILE).st_mtime
+        except Exception:
             return 0.0
         if m != self._mtime:
             self._mtime = m
