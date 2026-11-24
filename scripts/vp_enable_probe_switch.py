@@ -47,7 +47,7 @@ class _SimBed:
                         line = line.strip()
                         if line.startswith("simbed"):
                             val = line.split("=", 1)[1].strip()
-                            self._expr = val.strip().strip('"')
+                            self._expr = val.strip().strip('"').strip("'")
             except OSError:
                 pass
         if not self._expr:
