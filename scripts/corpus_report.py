@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Static corpus report: cells probed by stock-adaptive vs MaskMesh for
+a set of (synthetic or real) gcode files. Reuses mask_geometry, so
+predictions use the EXACT membership code that ships."""
+import json
+import math
+import re
+import sys
+
+sys.path.insert(0, __file__.rsplit("/", 2)[0])
+from mask_geometry import build_membership_multi  # noqa: E402
+
+DEFINE_RE = re.compile(
+    r"EXCLUDE_OBJECT_DEFINE\s+NAME=(\S+)\s+POLYGON=(\[\[.*?\]\])")
+
+
+def objects_from_gcode(path):
+    objs = []
+    with open(path) as f:
+        for line in f:
+            m = DEFINE_RE.search(line)
+            if m:
+                objs.append((m.group(1), json.loads(m.group(2))))
+    return objs
+
+
+def stock_adaptive(objects_xy, mesh_min, mesh_max, count, margin=2.0):
+    """Mirror bed_mesh.py set_adaptive_mesh bounds/counts exactly."""
+    xs = [p[0] for poly in objects_xy for p in poly]
+    ys = [p[1] for poly in objects_xy for p in poly]
+    amin = [max(min(xs) - margin, mesh_min[0]), max(min(ys) - margin, mesh_min[1])]
+    amax = [min(max(xs) + margin, mesh_max[0]), min(max(ys) + margin, mesh_max[1])]
+    ratio = ((amax[0] - amin[0]) / (mesh_max[0] - mesh_min[0]),
+             (amax[1] - amin[1]) / (mesh_max[1] - mesh_min[1]))
+    cx = math.ceil(count[0] * ratio[0])
+    cy = math.ceil(count[1] * ratio[1])
+    mn = 4 if (max(cx, cy) > 6 and min(cx, cy) < 4) else 3
+    return amin, amax, (max(mn, cx), max(mn, cy))
+
+
+def lattice(amin, amax, cnt):
+    gx = [amin[0] + i * (amax[0] - amin[0]) / (cnt[0] - 1) for i in range(cnt[0])]
+    gy = [amin[1] + j * (amax[1] - amin[1]) / (cnt[1] - 1) for j in range(cnt[1])]
+    return gx, gy
+
+
+def main(paths, margin=2.0, mesh_min=(30, 30), mesh_max=(270, 270),
+         count=(7, 7)):
+    full = count[0] * count[1]
+    print(f"{'file':28} {'objs':4} {'stock-ad':>9} {'mask':>5}"
+          f"   savings vs stock-adaptive")
+    for path in paths:
+        objs = objects_from_gcode(path)
+        polys = [poly for _, poly in objs]
+        amin, amax, cnt = stock_adaptive(polys, mesh_min, mesh_max, count)
+        gx, gy = lattice(amin, amax, cnt)
+        mem = build_membership_multi(gx, gy, [(p, ()) for p in polys], margin)
+        kept = sum(sum(r) for r in mem)
+        ad = cnt[0] * cnt[1]
+        name = path.split("/")[-1]
+        print(f"{name:28} {len(objs):<4} {ad:>9} {kept:>5}"
+              f"   {100*(ad-kept)/ad:5.1f}%  (lattice {cnt[0]}x{cnt[1]},"
+              f" box {amin[0]:.0f},{amin[1]:.0f}-{amax[0]:.0f},{amax[1]:.0f})")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
