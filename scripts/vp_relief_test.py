@@ -1,25 +1,28 @@
 #!/usr/bin/env python3
 """End-to-end relief validation against the virtual printer.
 
-Sets an analytic XY-plane bed surface (via the simulator's injected
-probe switch), runs a masked calibrate, and asserts:
-  - the probed cells hit the plane EXACTLY (placement correctness), and
-  - every interpolated cell stays close to the plane (IDW of a gentle
-    tilt: small deviation), across the full 7x7 matrix.
+Sets an analytic XY-plane bed surface (simulator probe switch), then:
+  1. baseline full-grid calibrate  -> fitted gradients must match the
+     commanded surface (proves XY placement end-to-end);
+  2. masked calibrate with two corner objects -> FITTED ON PROBED CELLS
+     ONLY must still match the surface gradients (placement under
+     masking), probed cells must sit near that fit, interpolated cells
+     within IDW-tolerance of it.
 
-Usage: vp_relief_test.py
+Absolute heights carry simulator trigger-timing bias (measured
+0.00-0.11 mm, serpentine-parity pattern) — gradients are the honest
+invariant.
 """
 import json
-import re
 import subprocess
 import sys
 import urllib.request
 
 VP = "/home/clifgall/virtual-printer/vpctl.py"
-SURFACE = "x/400+y/800-0.355"          # 0 at (140, 140)
-PROBE_TOL = 0.12   # sim trigger-timing bias (measured: 0.00-0.11)
-INTERP_TOL2 = 0.15
-INTERP_TOL = 0.15
+SURFACE = "x/400+y/800-0.355"
+PROBE_TOL = 0.12       # sim trigger-timing bias on probed cells
+INTERP_TOL = 0.35      # IDW-of-plane deviation + bias
+GRAD_TOL = 0.05        # 5 % of commanded gradient
 
 
 def run(*cmds, timeout=400, retries=2):
@@ -33,13 +36,13 @@ def run(*cmds, timeout=400, retries=2):
         if r is not None and r.returncode == 0:
             return
         if attempt < retries:
-            wait_ready()   # first call after boot can stall the waiter
+            wait_ready()
     sys.exit(f"vpctl run failed:\n{r.stdout if r else ''}\n{r.stderr if r else ''}")
 
 
 def run_detached(cmd, done_pat, timeout=600):
-    """Fire a long gcode without the vpctl sync wait; completion is
-    asserted from klippy.log (POST may block past vpctl's 120 s cap)."""
+    """Fire a long gcode without vpctl's capped sync wait; completion is
+    asserted from klippy.log."""
     def count():
         r = subprocess.run(
             ["sg", "docker", "-c",
@@ -63,7 +66,7 @@ def run_detached(cmd, done_pat, timeout=600):
         with urllib.request.urlopen("http://localhost:7125/printer/info") as r:
             st = json.load(r)["result"].get("state")
         if st == "shutdown":
-            print(console(8)); sys.exit(f"{cmd} -> shutdown")
+            sys.exit(f"{cmd} -> shutdown")
 
 
 def console(n):
@@ -83,38 +86,11 @@ def wait_ready(limit=30):
             st = None
         if st == "ready":
             return True
-        if st in ("shutdown", "startup"):
-            if st == "shutdown":
-                print(console(6))
-                return False
+        if st == "shutdown":
+            print(console(6))
+            return False
         time.sleep(2)
     return False
-
-
-def fit_plane(xs, ys, zs):
-    """Least-squares plane z = a + b*x + c*y (pure python, 3x3 normals)."""
-    import itertools
-    n = len(zs)
-    Sx = float(sum(xs)); Sy = float(sum(ys))
-    Sxx = sum(float(v)*v for v in xs)
-    Syy = sum(float(v)*v for v in ys)
-    Sxy = sum(float(a)*b for a, b in zip(xs, ys))
-    Sz = float(sum(zs)); Sxz = sum(float(a)*b for a, b in zip(xs, zs))
-    Syz = sum(float(a)*b for a, b in zip(ys, zs))
-    A = [[float(n), Sx, Sy], [Sx, Sxx, Sxy], [Sy, Sxy, Syy]]
-    B = [Sz, Sxz, Syz]
-    # gaussian elimination
-    for k in range(3):
-        piv = A[k][k]
-        for j in range(k+1, 3):
-            f = A[j][k] / piv
-            for c in range(k, 3):
-                A[j][c] -= f * A[k][c]
-            B[j] -= f * B[k]
-    sol = [0.0]*3
-    for k in (2, 1, 0):
-        sol[k] = (B[k] - sum(A[k][c]*sol[c] for c in range(k+1, 3))) / A[k][k]
-    return sol   # a, b, c
 
 
 def bed_status():
@@ -123,79 +99,101 @@ def bed_status():
         return json.load(r)["result"]["status"]["bed_mesh"]
 
 
+def fit_plane(xs, ys, zs):
+    """Least-squares plane z = a + b*x + c*y (pure python, 3x3 normals)."""
+    n = float(len(zs))
+    Sx = float(sum(xs)); Sy = float(sum(ys))
+    Sxx = sum(float(v) * v for v in xs)
+    Syy = sum(float(v) * v for v in ys)
+    Sxy = sum(float(a) * b for a, b in zip(xs, ys))
+    Sz = float(sum(zs)); Sxz = sum(float(a) * b for a, b in zip(xs, zs))
+    Syz = sum(float(a) * b for a, b in zip(ys, zs))
+    A = [[n, Sx, Sy], [Sx, Sxx, Sxy], [Sy, Sxy, Syy]]
+    B = [Sz, Sxz, Syz]
+    for k in range(3):
+        piv = A[k][k]
+        for j in range(k + 1, 3):
+            f = A[j][k] / piv
+            for c in range(k, 3):
+                A[j][c] -= f * A[k][c]
+            B[j] -= f * B[k]
+    sol = [0.0] * 3
+    for k in (2, 1, 0):
+        sol[k] = (B[k] - sum(A[k][c] * sol[c] for c in range(k + 1, 3))) / A[k][k]
+    return sol   # a, b, c
+
+
+def lattice(st):
+    m = st["probed_matrix"]
+    mn, mx = st["mesh_min"], st["mesh_max"]
+    nr, nc = len(m), len(m[0])
+    xs = [mn[0] + i * (mx[0] - mn[0]) / (nc - 1) for i in range(nc)]
+    ys = [mn[1] + j * (mx[1] - mn[1]) / (nr - 1) for j in range(nr)]
+    return m, xs, ys
+
+
+def grad_ok(b, c, tag):
+    okx = abs(b - 1 / 400) < GRAD_TOL / 400
+    oky = abs(c - 1 / 800) < GRAD_TOL / 800
+    print(f"{tag} fit: b={b:.6f} (want {1/400:.6f})  c={c:.6f} (want {1/800:.6f})")
+    return okx and oky
+
+
 def main():
     print("=== relief bed end-to-end ===")
     assert wait_ready(), "printer not ready"
     run("G4 P100")                      # warm the post-boot first-call stall
     for ax in ("X", "Y", "Z"):          # one POST each: vpctl waits 120 s max
         run(f"G28 {ax}")
-    run(f"SET_SIM_BED SURFACE=\"{SURFACE}\"")
+    run(f'SET_SIM_BED SURFACE="{SURFACE}"')
 
-    # plane sanity: full-grid calibrate; the FITTED gradients must match
-    # the commanded surface. Absolute height carries simulator trigger
-    # bias (polling/step lattice), gradient agreement proves XY
-    # placement is exact end to end.
+    # --- 1. baseline: full grid, fitted gradients = surface
     run_detached("BED_MESH_CALIBRATE", "Mesh Bed Leveling Complete")
-    st = bed_status()
-    m0 = st["probed_matrix"]
-    mn, mx = st["mesh_min"], st["mesh_max"]
-    nr, nc = len(m0), len(m0[0])
-    f = lambda x, y: x / 400 + y / 800 - 0.355
-    xs0 = [mn[0] + i * (mx[0] - mn[0]) / (nc - 1) for j in range(nr) for i in range(nc)]
-    ys0 = [mn[1] + j * (mx[1] - mn[1]) / (nr - 1) for j in range(nr) for i in range(nc)]
-    zs0 = [m0[j][i] for j in range(nr) for i in range(nc)]
-    a, b, c = fit_plane(xs0, ys0, zs0)
-    print(f"baseline fit: b={b:.6f} (want {1/400:.6f})  "
-          f"c={c:.6f} (want {1/800:.6f})")
-    assert abs(b - 1/400) < 0.05 / 400 and abs(c - 1/800) < 0.05 / 800, \
-        "simulator surface gradients off — placement broken"
-    worst0 = max(abs(z - (a + b*x + c*y)) for x, y, z in zip(xs0, ys0, zs0))
-    print(f"baseline residual from fit: {worst0:.4f}")
+    m0, xs0, ys0 = lattice(bed_status())
+    a, b, c = fit_plane(
+        [x for x in xs0 for _ in ys0],
+        [y for y in ys0 for _ in xs0],
+        [m0[j][i] for j in range(len(ys0)) for i in range(len(xs0))])
+    ok = grad_ok(b, c, "baseline")
+    assert ok, "surface gradients wrong — simulator rig misconfigured"
 
-    run("EXCLUDE_OBJECT_DEFINE NAME=part "
-        "POLYGON=[[60,60],[100,60],[100,100],[60,100]]")
+    # --- 2. masked: two corner objects keep the ADAPTIVE box = full bed,
+    #        so the lattice matches the baseline's 7x7 exactly.
+    run("EXCLUDE_OBJECT_DEFINE NAME=a "
+        "POLYGON=[[40,40],[80,40],[80,80],[40,80]]")
+    run("EXCLUDE_OBJECT_DEFINE NAME=b "
+        "POLYGON=[[240,220],[280,220],[280,260],[240,260]]")
     run_detached("BED_MESH_CALIBRATE ADAPTIVE=1", "Mesh Bed Leveling Complete")
 
     st = bed_status()
-    m = st["probed_matrix"]
-    mn, mx = st["mesh_min"], st["mesh_max"]
+    m, xs, ys = lattice(st)
     nr, nc = len(m), len(m[0])
-    xs = [mn[0] + i * (mx[0] - mn[0]) / (nc - 1) for i in range(nc)]
-    ys = [mn[1] + j * (mx[1] - mn[1]) / (nr - 1) for j in range(nr)]
-    f = lambda x, y: x / 400 + y / 800 - 0.355
+    assert (nr, nc) == (len(ys0), len(xs0)), "lattice changed — bounds differ"
 
-    # cells inside the object (incl. margin) are the probed ones;
-    # those must match the plane exactly.
-    # fit on all 49 cells: probed cells must sit ON the fitted plane
-    # (placement), interpolated cells may only smooth-deviate.
-    xs1 = [xs[i] for j in range(nr) for i in range(nc)]
-    ys1 = [ys[j] for j in range(nr) for i in range(nc)]
-    zs1 = [m[j][i] for j in range(nr) for i in range(nc)]
-    a1, b1, c1 = fit_plane(xs1, ys1, zs1)
-    print(f"masked fit: b={b1:.6f}  c={c1:.6f}")
-    assert abs(b1 - b) < 0.05 / 400 and abs(c1 - c) < 0.05 / 800, \
-        "masked gradients differ from baseline — cells misplaced"
+    def in_obj(x, y):        # object a or b with mask_margin 2
+        return ((38 <= x <= 82 and 38 <= y <= 82)
+                or (238 <= x <= 282 and 218 <= y <= 262))
+
+    pxs = [xs[i] for j in range(nr) for i in range(nc) if in_obj(xs[i], ys[j])]
+    pys = [ys[j] for j in range(nr) for i in range(nc) if in_obj(xs[i], ys[j])]
+    pzs = [m[j][i] for j in range(nr) for i in range(nc) if in_obj(xs[i], ys[j])]
+    n_p = len(pzs)
+    print(f"probed cells: {n_p}/{nr*nc}")
+    assert n_p >= 5, "mask kept too few cells to fit"
+    a1, b1, c1 = fit_plane(pxs, pys, pzs)
+    ok &= grad_ok(b1, c1, "masked(probed-only)")
+
     worst_p = worst_i = 0.0
-    n_p = n_i = 0
-    kept = set()
-    for j in range(nr):
-        for i in range(nc):
-            if 58 <= xs[i] <= 102 and 58 <= ys[j] <= 102:
-                kept.add((i, j))
     for j in range(nr):
         for i in range(nc):
             err = abs(m[j][i] - (a1 + b1 * xs[i] + c1 * ys[j]))
-            if (i, j) in kept:
+            if in_obj(xs[i], ys[j]):
                 worst_p = max(worst_p, err)
-                n_p += 1
             else:
                 worst_i = max(worst_i, err)
-                n_i += 1
-    print(f"cells probed: {n_p}/{nr*nc}"
-          f"  max dev from fit: {worst_p:.4f} (tol {PROBE_TOL})")
-    print(f"cells interpolated: {n_i}"
-          f"  max err: {worst_i:.4f} (tol {INTERP_TOL})")
-    ok = worst_p <= PROBE_TOL and worst_i <= INTERP_TOL
+    print(f"probed      max dev from fit: {worst_p:.4f} (tol {PROBE_TOL})")
+    print(f"interp      max dev from fit: {worst_i:.4f} (tol {INTERP_TOL})")
+    ok &= worst_p <= PROBE_TOL and worst_i <= INTERP_TOL
     print("=== RELIEF TEST", "PASSED" if ok else "FAILED", "===")
     run("CLEAR_SIM_BED")
     sys.exit(0 if ok else 1)
