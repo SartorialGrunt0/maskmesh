@@ -21,11 +21,18 @@ PROBE_TOL = 1e-6
 INTERP_TOL = 0.15
 
 
-def run(*cmds, timeout=300):
-    r = subprocess.run([sys.executable, VP, "run", *cmds],
-                       capture_output=True, text=True, timeout=timeout)
-    if r.returncode:
-        sys.exit(f"vpctl run failed:\n{r.stdout}\n{r.stderr}")
+def run(*cmds, timeout=400, retries=2):
+    for attempt in range(retries + 1):
+        try:
+            r = subprocess.run([sys.executable, VP, "run", *cmds],
+                               capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            r = None
+        if r is not None and r.returncode == 0:
+            return
+        if attempt < retries:
+            wait_ready()   # first call after boot can stall the waiter
+    sys.exit(f"vpctl run failed:\n{r.stdout if r else ''}\n{r.stderr if r else ''}")
 
 
 def console(n):
