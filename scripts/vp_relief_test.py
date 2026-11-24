@@ -47,8 +47,11 @@ def run_detached(cmd, done_pat, timeout=600):
             capture_output=True, text=True, timeout=30)
         return int(r.stdout.strip() or 0)
     before = count()
-    subprocess.run([sys.executable, VP, "run", cmd],
-                   capture_output=True, text=True, timeout=90)
+    try:   # vpctl's own wait dies at ~120 s; the script stays queued
+        subprocess.run([sys.executable, VP, "run", cmd],
+                       capture_output=True, text=True, timeout=90)
+    except subprocess.TimeoutExpired:
+        pass
     import time
     t0 = time.time()
     while time.time() - t0 < timeout:
