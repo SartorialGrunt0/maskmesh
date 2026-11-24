@@ -181,16 +181,18 @@ def main():
     n_p = len(pzs)
     print(f"probed cells: {n_p}/{nr*nc}")
     assert n_p >= 5, "mask kept too few cells to fit"
-    a1, b1, c1 = fit_plane(pxs, pys, pzs)
-    ok &= grad_ok(b1, c1, "masked(probed-only)")
+    # NOTE: a two-corner design cannot support a 6-point plane fit
+    # (xy nearly collinear — ill-conditioned, not inaccuracy). The
+    # placement proof is instead EXACT: every probed cell must sit on
+    # the commanded surface within trigger bias.
+    worst_p = max(abs(z - (px / 400 + py / 800 - 0.355))
+                  for px, py, z in zip(pxs, pys, pzs))
 
-    worst_p = worst_i = 0.0
+    worst_i = 0.0
     for j in range(nr):
         for i in range(nc):
-            err = abs(m[j][i] - (a1 + b1 * xs[i] + c1 * ys[j]))
-            if in_obj(xs[i], ys[j]):
-                worst_p = max(worst_p, err)
-            else:
+            err = abs(m[j][i] - (xs[i] / 400 + ys[j] / 800 - 0.355))
+            if not in_obj(xs[i], ys[j]):
                 worst_i = max(worst_i, err)
     # IDW of a plane is exact at the 1/d-weighted centroid, not at p:
     # dev(p) = |weighted_centroid(p) - p| * |grad|. That bound is a
@@ -208,10 +210,11 @@ def main():
             cx = sum(wv*px for wv, px in zip(w, pxs))/sw
             cy = sum(wv*py for wv, py in zip(w, pys))/sw
             bound_i = max(bound_i, abs(cx-xs[i])*gx + abs(cy-ys[j])*gy)
-    print(f"probed      max dev from fit: {worst_p:.4f} (tol {PROBE_TOL})")
+    ok &= worst_p <= PROBE_TOL
+    ok &= worst_i <= bound_i + PROBE_TOL
+    print(f"probed      max dev vs surface: {worst_p:.4f} (tol {PROBE_TOL})")
     print(f"interp      max dev: {worst_i:.4f} "
           f"(IDW-bound {bound_i:.4f} + bias {PROBE_TOL})")
-    ok &= worst_p <= PROBE_TOL and worst_i <= bound_i + PROBE_TOL
     print("=== RELIEF TEST", "PASSED" if ok else "FAILED", "===")
     run("CLEAR_SIM_BED")
     sys.exit(0 if ok else 1)
