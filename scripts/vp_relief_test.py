@@ -150,10 +150,11 @@ def main():
     # --- 1. baseline: full grid, fitted gradients = surface
     run_detached("BED_MESH_CALIBRATE", "Mesh Bed Leveling Complete")
     m0, xs0, ys0 = lattice(bed_status())
+    nr0, nc0 = len(ys0), len(xs0)
     a, b, c = fit_plane(
-        [x for x in xs0 for _ in ys0],
-        [y for y in ys0 for _ in xs0],
-        [m0[j][i] for j in range(len(ys0)) for i in range(len(xs0))])
+        [xs0[i] for j in range(nr0) for i in range(nc0)],
+        [ys0[j] for j in range(nr0) for i in range(nc0)],
+        [m0[j][i] for j in range(nr0) for i in range(nc0)])
     ok = grad_ok(b, c, "baseline")
     assert ok, "surface gradients wrong — simulator rig misconfigured"
 
