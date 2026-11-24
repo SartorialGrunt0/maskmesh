@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""End-to-end relief validation against the virtual printer.
+
+Sets an analytic XY-plane bed surface (via the simulator's injected
+probe switch), runs a masked calibrate, and asserts:
+  - the probed cells hit the plane EXACTLY (placement correctness), and
+  - every interpolated cell stays close to the plane (IDW of a gentle
+    tilt: small deviation), across the full 7x7 matrix.
+
+Usage: vp_relief_test.py
+"""
+import json
+import re
+import subprocess
+import sys
+import urllib.request
+
+VP = "/home/clifgall/virtual-printer/vpctl.py"
+SURFACE = "x/400+y/800-0.355"          # 0 at (140, 140)
+PROBE_TOL = 1e-6
+INTERP_TOL = 0.15
+
+
+def run(*cmds, timeout=300):
+    r = subprocess.run([sys.executable, VP, "run", *cmds],
+                       capture_output=True, text=True, timeout=timeout)
+    if r.returncode:
+        sys.exit(f"vpctl run failed:\n{r.stdout}\n{r.stderr}")
+
+
+def console(n):
+    r = subprocess.run([sys.executable, VP, "console", "-n", str(n)],
+                       capture_output=True, text=True, timeout=60)
+    return r.stdout
+
+
+def wait_ready(limit=30):
+    import time
+    for _ in range(limit):
+        out = console(3)
+        if "Printer is ready" in out:
+            return True
+        if "Shutdown" in out or "error" in out.lower():
+            print(out[-1500:])
+            return False
+        time.sleep(2)
+    return False
+
+
+def bed_status():
+    with urllib.request.urlopen(
+            "http://localhost:7125/printer/objects/query?bed_mesh") as r:
+        return json.load(r)["result"]["status"]["bed_mesh"]
+
+
+def main():
+    print("=== relief bed end-to-end ===")
+    assert wait_ready(), "printer not ready"
+    run("G28 X", "G28 Y", "G28 Z")
+    run(f"SET_SIM_BED SURFACE=\"{SURFACE}\"")
+
+    # plane sanity: full-grid calibrate first, everything must lie on it
+    run("BED_MESH_CALIBRATE", timeout=400)
+    assert wait_ready(), "baseline calibrate failed"
+    st = bed_status()
+    m0 = st["probed_matrix"]
+    mn, mx = st["mesh_min"], st["mesh_max"]
+    nr, nc = len(m0), len(m0[0])
+    f = lambda x, y: x / 400 + y / 800 - 0.355
+    worst0 = max(abs(m0[j][i] - f(st["mesh_min"][0] + i * (mx[0] - mn[0]) / (nc - 1),
+                                 st["mesh_min"][1] + j * (mx[1] - mn[1]) / (nr - 1)))
+                 for j in range(nr) for i in range(nc))
+    print(f"baseline full-grid: max err vs plane {worst0:.2e}")
+    assert worst0 <= PROBE_TOL, "simulator surface itself is off"
+
+    run("EXCLUDE_OBJECT_DEFINE NAME=part "
+        "POLYGON=[[60,60],[100,60],[100,100],[60,100]]")
+    run("BED_MESH_CALIBRATE ADAPTIVE=1", timeout=400)
+    assert wait_ready(), "calibrate failed"
+
+    st = bed_status()
+    m = st["probed_matrix"]
+    mn, mx = st["mesh_min"], st["mesh_max"]
+    nr, nc = len(m), len(m[0])
+    xs = [mn[0] + i * (mx[0] - mn[0]) / (nc - 1) for i in range(nc)]
+    ys = [mn[1] + j * (mx[1] - mn[1]) / (nr - 1) for j in range(nr)]
+    f = lambda x, y: x / 400 + y / 800 - 0.355
+
+    # cells inside the object (incl. margin) are the probed ones;
+    # those must match the plane exactly.
+    worst_p = worst_i = 0.0
+    n_p = n_i = 0
+    kept = set()
+    for j in range(nr):
+        for i in range(nc):
+            if 58 <= xs[i] <= 102 and 58 <= ys[j] <= 102:
+                kept.add((i, j))
+    for j in range(nr):
+        for i in range(nc):
+            err = abs(m[j][i] - f(xs[i], ys[i]))
+            if (i, j) in kept:
+                worst_p = max(worst_p, err)
+                n_p += 1
+            else:
+                worst_i = max(worst_i, err)
+                n_i += 1
+    print(f"cells probed: {n_p}/{nr*nc}"
+          f"  max exact err: {worst_p:.2e} (tol {PROBE_TOL})")
+    print(f"cells interpolated: {n_i}"
+          f"  max err: {worst_i:.4f} (tol {INTERP_TOL})")
+    ok = worst_p <= PROBE_TOL and worst_i <= INTERP_TOL
+    print("=== RELIEF TEST", "PASSED" if ok else "FAILED", "===")
+    run("CLEAR_SIM_BED")
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()
