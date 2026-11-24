@@ -22,6 +22,7 @@ INTERP_TOL = 0.15
 
 
 def run(*cmds, timeout=400, retries=2):
+    r = None
     for attempt in range(retries + 1):
         try:
             r = subprocess.run([sys.executable, VP, "run", *cmds],
