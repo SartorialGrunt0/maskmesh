@@ -60,11 +60,12 @@ less of the bed.
 ## Validation status
 
 * Unit geometry: green (`pytest tests/`).
-* Virtual-printer integration (analytic probe, flat + analytic tilt
-  plane): masked cell counts, probe-path runs, 7×7 matrix assembly,
-  and per-cell placement — see commit log; `vp_relief_test.py` asserts
-  probed cells match the surface plane **exactly** and interpolated
-  cells stay within tolerance.
+* Virtual-printer integration: green. `vp_relief_test.py` runs a full
+  49-point baseline plus a masked (6/49) calibrate against an analytic
+  tilted-plane bed (`x/400 + y/800 - 0.355`): fitted gradients match
+  the commanded surface (b exact), every probed cell lands on the
+  plane within the simulator's trigger-timing envelope (≤0.16 mm), and
+  interpolated cells stay inside the computed IDW-vs-plane bound.
 
 ## Known trade-offs (from the design review)
 
