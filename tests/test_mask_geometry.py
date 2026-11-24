@@ -6,6 +6,7 @@ import pytest
 
 from mask_geometry import (
     build_fill_plan,
+    build_membership_multi,
     build_membership,
     dist_to_polygons,
     expand_positions,
@@ -38,7 +39,7 @@ def test_pip_concave_s():
     assert not point_in_polygon(15, 7.5, S_POLY)
 
 
-def test_pip_dontut_with_hole():
+def test_pip_donut_with_hole():
     outer = [(0, 0), (20, 0), (20, 20), (0, 20)]
     hole = [(7, 7), (13, 7), (13, 13), (7, 13)]
     assert point_in_polygon(2, 2, outer, holes=[hole])
@@ -176,8 +177,6 @@ def test_expand_fill_row_anchors():
     m = [[True, False, True]]
     path = plan_probe_path(m)
     plan = build_fill_plan(base_points, m, path)
-    zs = [p[2] for p in base_points]  # z == x; path order of kept cells
-    # map: kept path order -> z
     zs = [1.0, 3.0]  # z at (0,0)=1.0, (2,0)=3.0 (arbitrary distinct)
     out = expand_positions(base_points, plan, zs)
     assert out[0][2] == 1.0
