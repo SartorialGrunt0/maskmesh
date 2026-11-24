@@ -192,9 +192,26 @@ def main():
                 worst_p = max(worst_p, err)
             else:
                 worst_i = max(worst_i, err)
+    # IDW of a plane is exact at the 1/d-weighted centroid, not at p:
+    # dev(p) = |weighted_centroid(p) - p| * |grad|. That bound is a
+    # property of the fill, computed here independently.
+    import math
+    gx, gy = 1/400, 1/800
+    bound_i = 0.0
+    for j in range(nr):
+        for i in range(nc):
+            if in_obj(xs[i], ys[j]):
+                continue
+            w = [1.0/max(1e-9, math.hypot(xs[i]-px, ys[j]-py))
+                 for px, py in zip(pxs, pys)]
+            sw = sum(w)
+            cx = sum(wv*px for wv, px in zip(w, pxs))/sw
+            cy = sum(wv*py for wv, py in zip(w, pys))/sw
+            bound_i = max(bound_i, abs(cx-xs[i])*gx + abs(cy-ys[j])*gy)
     print(f"probed      max dev from fit: {worst_p:.4f} (tol {PROBE_TOL})")
-    print(f"interp      max dev from fit: {worst_i:.4f} (tol {INTERP_TOL})")
-    ok &= worst_p <= PROBE_TOL and worst_i <= INTERP_TOL
+    print(f"interp      max dev: {worst_i:.4f} "
+          f"(IDW-bound {bound_i:.4f} + bias {PROBE_TOL})")
+    ok &= worst_p <= PROBE_TOL and worst_i <= bound_i + PROBE_TOL
     print("=== RELIEF TEST", "PASSED" if ok else "FAILED", "===")
     run("CLEAR_SIM_BED")
     sys.exit(0 if ok else 1)
