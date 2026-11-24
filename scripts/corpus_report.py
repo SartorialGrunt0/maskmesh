@@ -58,6 +58,7 @@ def main(paths, margin=2.0, mesh_min=(30, 30), mesh_max=(270, 270),
         # same rule the shipped extra applies: membership + min-coverage
         # floor, with margin growth while the path is under 3 cells
         m = margin
+        kept = 0
         for _ in range(3):
             mem = build_membership(gx, gy, polys, m)
             ensure_min_coverage(mem, gx, gy, polys, m)

@@ -237,7 +237,7 @@ class MaskMesh:
             self._respond("kept %d cells (<3) — growing margin to %.2f"
                           % (len(path), margin * 1.5))
             margin *= 1.5
-        if len(path) < 1:
+        if not path:
             self._respond("no cells at all — full grid")
             return
         plan = mg.build_fill_plan(base, membership, path, xs, ys)
