@@ -90,11 +90,16 @@ seam we wrap; klippy startup re-verifies signatures for real.
   margin dilation plus the fill anchors keep error bounded for
   mid-print re-level use, but a masked cell over a steep unmeasured
   gradient is the residual risk class.
-* `mask_margin` default (2 mm) is provisional — freeze against real
-  Orca silhouettes before shipping. (Note: distinct from stock
-  `adaptive_margin`, which defaults to 0 on current Klipper — the
-  adaptive bbox hugs the polygons; MaskMesh's margin is the mask's own
-  dilation on top of that lattice.)
+* `mask_margin` default (2 mm) provisional — four real Orca slices
+  (2026-11-25, `corpus/real/` + Telegram-sourced) show 2 vs 5 mm is a
+  REAL choice on curved footprints: a Ø150 mm cone disc goes 4→12 kept
+  cells (all 8 near-edge lattice points sit 4.1 mm outside the circle,
+  inside a 50 mm-spacing lattice's edge band). 5 mm's mask matches the
+  disc far better; 2 mm probes only the interior and interpolates the
+  part's own outer ring. On straight-edge parts 2 ≡ 5. Margin should
+  track lattice spacing (capture the ring just outside every edge),
+  not a fixed 2 mm. Stock `adaptive_margin` defaults to 0 and is a
+  distinct knob.
 * Minimum-coverage floor: an object small enough to sit entirely
   between lattice points keeps its nearest cell (found via the
   synthetic corner-circle corpus — without this, sparse lattices probe
