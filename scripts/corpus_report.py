@@ -11,8 +11,12 @@ sys.path.insert(0, __file__.rsplit("/", 2)[0])
 from mask_geometry import (build_membership, ensure_min_coverage,  # noqa: E402
                          plan_probe_path)
 
+# Real OrcaSlicer inserts CENTER=x,y (and may insert other attrs) between
+# NAME and POLYGON; the synthetic corpus writes them adjacent. `.*?` covers
+# both. Without this the report died on min() of an empty sequence for any
+# real file; the explicit zero-object refusal below names the cause.
 DEFINE_RE = re.compile(
-    r"EXCLUDE_OBJECT_DEFINE\s+NAME=(\S+)\s+POLYGON=(\[\[.*?\]\])")
+    r"EXCLUDE_OBJECT_DEFINE\s+NAME=(\S+)\s+.*?POLYGON=(\[\[.*?\]\])")
 
 
 def objects_from_gcode(path):
@@ -48,10 +52,17 @@ def lattice(amin, amax, cnt):
 def main(paths, margin=2.0, mesh_min=(30, 30), mesh_max=(270, 270),
          count=(7, 7)):
     full = count[0] * count[1]
+    print(f"# lattice {count[0]}x{count[1]}, mesh "
+          f"{mesh_min[0]:.0f},{mesh_min[1]:.0f}-{mesh_max[0]:.0f},"
+          f"{mesh_max[1]:.0f}, margin {margin:g} mm")
     print(f"{'file':28} {'objs':4} {'stock-ad':>9} {'mask':>5}"
           f"   savings vs stock-adaptive")
     for path in paths:
         objs = objects_from_gcode(path)
+        if not objs:
+            print(f"{path.split('/')[-1]:28} NO EXCLUDE_OBJECT_DEFINE "
+                  f"polygons found — refusing to report")
+            continue
         polys = [poly for _, poly in objs]
         amin, amax, cnt = stock_adaptive(polys, mesh_min, mesh_max, count)
         gx, gy = lattice(amin, amax, cnt)
@@ -77,4 +88,16 @@ def main(paths, margin=2.0, mesh_min=(30, 30), mesh_max=(270, 270),
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    import argparse
+
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("paths", nargs="+")
+    ap.add_argument("--margin", type=float, default=2.0)
+    ap.add_argument("--mesh-min", default="30,30")
+    ap.add_argument("--mesh-max", default="270,270")
+    ap.add_argument("--count", default="7,7")
+    a = ap.parse_args()
+    xy = lambda s: tuple(float(v) for v in s.split(","))
+    main(a.paths, margin=a.margin, mesh_min=xy(a.mesh_min),
+         mesh_max=xy(a.mesh_max),
+         count=tuple(int(v) for v in a.count.split(",")))
