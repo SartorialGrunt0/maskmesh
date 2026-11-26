@@ -4,13 +4,17 @@
 #   ./scripts/vp_deploy.sh --remove   full revert (files + include), restart
 set -u
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-VP="$HOME/virtual-printer"
+# empty HOME would make every destructive path below absolute /virtual-printer
+VP="${HOME:?HOME must be set}/virtual-printer"
 VPCTL="$VP/vpctl.py"
 CFG_DIR="$VP/printer_data/config"
 sh_docker() { sg docker -c "$1"; }
 
 remove() {
-    sed -i '/MASKMESH\|maskmesh/d' "$CFG_DIR/printer.cfg"
+    # delete exactly the delimited block deploy added — never every
+    # line that merely contains the token (that orphaned section
+    # headers of unrelated macros)
+    sed -i '/^### MASKMESH ###$/,/^### \/MASKMESH ###$/d' "$CFG_DIR/printer.cfg"
     rm -rf "$CFG_DIR/maskmesh"
     sh_docker "docker exec virtual-printer rm -f /home/printer/klipper/klippy/extras/mask_mesh.py /home/printer/klipper/klippy/extras/mask_geometry.py"
     echo "removed; restarting klippy"
