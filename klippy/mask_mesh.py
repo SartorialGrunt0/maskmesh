@@ -48,7 +48,14 @@ class MaskMesh:
     def __init__(self, config):
         self.printer = config.get_printer()
         self.enable = config.getboolean('mask_enable', True)
-        self.margin = config.getfloat('mask_margin', 2.0, minval=0.0)
+        # unset => derived per calibrate from the adapted lattice
+        # spacing (mg.derive_margin); an explicit value pins it.
+        self.margin = config.getfloat('mask_margin', None, minval=0.0)
+        self.margin_factor = config.getfloat('mask_margin_factor', 0.5,
+                                            minval=0.0)
+        self.margin_cap = config.getfloat('mask_margin_cap', 25.0,
+                                          minval=0.0)
+        self._last_margin = None
         self.verbose = config.getboolean('verbose', True)
         self.gcode = self.printer.lookup_object('gcode')
         # per-run state
@@ -73,7 +80,11 @@ class MaskMesh:
 
     def get_status(self, eventtime):
         return {'enable': self.enable,
-                'margin': self.margin,
+                # last run's effective margin; None = never masked,
+                # no explicit margin configured (auto mode)
+                'margin': (self._last_margin if self._last_margin
+                           is not None else self.margin),
+                'margin_auto': self.margin is None,
                 'masked': self._plan is not None,
                 'kept': len(self._plan['path']) if self._plan else 0,
                 'total': len(self._plan['base_points'])
@@ -93,10 +104,13 @@ class MaskMesh:
         ver = getattr(self.printer, 'get_klippy_git_version',
                       lambda: '?')()
         gcmd.respond_info(
-            "mask_mesh: hooks armed=%s enable=%s margin=%.2f\n"
+            "mask_mesh: hooks armed=%s enable=%s margin=%s\n"
             "klipper=%s known_good=%s\n"
             "last calibrate: masked=%s kept=%d/%d"
-            % (self._hooks_ok, self.enable, self.margin, ver,
+            % (self._hooks_ok, self.enable,
+               ("auto (factor %.2f cap %.1f)" % (self.margin_factor,
+                                                 self.margin_cap))
+               if self.margin is None else "%.2f" % self.margin, ver,
                any(str(ver).startswith(h) for h in KNOWN_GOOD),
                self._plan is not None,
                len(self._plan['path']) if self._plan else 0,
@@ -220,7 +234,14 @@ class MaskMesh:
             return
         xs = _unique_sorted(base, lambda p: p[0])
         ys = _unique_sorted(base, lambda p: p[1])
-        margin = self.margin
+        if self.margin is None:
+            margin = mg.derive_margin(xs, ys, self.margin_factor,
+                                      self.margin_cap)
+            mode = "auto"
+        else:
+            margin = self.margin
+            mode = "fixed"
+        self._last_margin = margin
         membership = path = None
         for _ in range(3):
             membership = mg.build_membership(xs, ys, self._polygons,
@@ -251,8 +272,9 @@ class MaskMesh:
         pm._maskmesh_mask = membership
         self._plan = {'path': plan['path'], 'fill': plan['fill'],
                       'base_points': base}
-        self._respond("masked calibrate: %d/%d cells probed (margin %.2f)"
-                      % (len(plan['path']), len(base), margin))
+        self._respond("masked calibrate: %d/%d cells probed "
+                      "(margin %.2f %s)"
+                      % (len(plan['path']), len(base), margin, mode))
 
     def _expand(self, plan, pm, positions):
         probed = list(positions)

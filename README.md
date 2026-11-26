@@ -24,10 +24,11 @@ Two seams in stock `bed_mesh.py` (zero source modifications):
 
 1. **`ProbeManager.generate_points`** — after stock adaptive logic sets
    up the full lattice, MaskMesh computes per-cell membership
-   (point-in-polygon ∪ cells within `mask_margin` of a polygon edge),
-   replans the probe path so kept cells run as contiguous row/column
-   runs, and installs the reduced path via the public
-   `update_probe_points` API.
+   (point-in-polygon ∪ cells within `mask_margin` of a polygon edge;
+   margin defaults to DERIVED = `min(0.5 x adapted spacing, 25mm)`,
+   see trade-offs), replans the probe path so kept cells run as
+   contiguous row/column runs, and installs the reduced path via the
+   public `update_probe_points` API.
 2. **`probe_helper.finalize_callback`** — after probing, measured
    points are spliced back into the full lattice. Masked cells are
    filled by IDW (1/d) means of the ring/row/column/2D anchors around
@@ -102,16 +103,19 @@ seam we wrap; klippy startup re-verifies signatures for real.
   v2 candidates: centroid-keep per object (1 cell, cheap, also
   harmless-on-rings) or first-layer extrusion envelope parsing for
   true contact area.
-* `mask_margin` default (2 mm) provisional — four real Orca slices
-  (2026-11-25, `corpus/real/` + Telegram-sourced) show 2 vs 5 mm is a
-  REAL choice on curved footprints: a Ø150 mm cone disc goes 4→12 kept
-  cells (all 8 near-edge lattice points sit 4.1 mm outside the circle,
-  inside a 50 mm-spacing lattice's edge band). 5 mm's mask matches the
-  disc far better; 2 mm probes only the interior and interpolates the
-  rim's XY sweep (see projection note above — the ring is open bed at
-  tall-layer XYs, not contact area). Straight-edge parts: 2 ≡ 5. Margin should
-  track lattice spacing (capture the ring just outside every edge),
-  not a fixed 2 mm. Stock `adaptive_margin` defaults to 0 and is a
+* `mask_margin` default is DERIVED, not a fixed mm: `min(0.5 x adapted
+  spacing, 25 mm)`, computed per calibrate from the planned lattice
+  (a fixed margin is a fixed fraction of one CELL whose size changes
+  every print — real-slice proof: a cone's ring points sat 4.1 mm
+  outside the rim edge, missed by 2 mm and captured by 5 mm). The
+  guarantee: every part edge has a probe within factor x d of it;
+  masks become placement/scale-invariant. Cost is a perimeter tax
+  (~perimeter/d ring cells), so long-thin parts keep noticeably more
+  (Spanner 4→16 of 36) while compact parts barely move (ArmParts 3→6).
+  Explicit `mask_margin` pins the old behavior; `mask_margin_factor` /
+  `mask_margin_cap` tune the derivation. Verified end-to-end: VP rig
+  reports `8/49 (margin 19.17 auto)`, matching the computed
+  expectation exactly. Stock `adaptive_margin` defaults to 0 and is a
   distinct knob.
 * Minimum-coverage floor: an object small enough to sit entirely
   between lattice points keeps its nearest cell (found via the

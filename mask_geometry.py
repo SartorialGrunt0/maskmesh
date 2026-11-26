@@ -12,6 +12,25 @@
 import math
 
 
+def derive_margin(grid_xs, grid_ys, factor=0.5, cap=25.0):
+    """margin = min(factor * d, cap), d = the larger adapted probe
+    spacing. A fixed mm margin is a fixed fraction of ONE CELL whose
+    size changes with every print (the adaptive lattice is
+    bbox-derived), so edge capture becomes luck of sub-cell placement
+    (real slice proof: a cone's 8 ring points sat 4.1 mm outside the
+    rim edge — missed by a 2 mm margin, captured by 5 mm). With
+    factor*d every part edge is guaranteed a probe within factor*d of
+    it, and the mask becomes placement- and scale-invariant. Cost is a
+    perimeter tax (~perimeter/d ring cells), bounded by cap."""
+    spacings = []
+    for coords in (grid_xs, grid_ys):
+        n = len(coords)
+        if n >= 2:
+            spacings.append((coords[-1] - coords[0]) / (n - 1))
+    d = max(spacings) if spacings else 0.0
+    return min(factor * d, cap)
+
+
 def point_in_polygon(x, y, poly, holes=()):
     """Ray-cast crossing-number point-in-polygon with hole support.
 

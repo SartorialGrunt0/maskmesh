@@ -14,15 +14,26 @@ Absolute heights carry simulator trigger-timing bias (measured
 invariant.
 """
 import json
+import os
 import subprocess
 import sys
 import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import mask_geometry as mg  # noqa: E402
 
 VP = "/home/clifgall/virtual-printer/vpctl.py"
 SURFACE = "x/400+y/800-0.355"
 PROBE_TOL = 0.18       # sim trigger-timing bias (measured 0.00-0.16 mm)
 INTERP_TOL = 0.35      # IDW-of-plane deviation + bias
 GRAD_TOL = 0.05        # 5 % of commanded gradient
+
+# the rig runs the shipped default (auto margin); mirror the config
+# defaults here so the expectation is computed, not hardcoded.
+AUTO_MARGIN = True
+MARGIN_FACTOR, MARGIN_CAP = 0.5, 25.0
+RECTS = [[[40, 40], [80, 40], [80, 80], [40, 80]],
+         [[240, 220], [280, 220], [280, 260], [240, 260]]]
 
 
 def run(*cmds, timeout=400, retries=2):
@@ -170,8 +181,13 @@ def main():
     m, xs, ys = lattice(st)
     nr, nc = len(m), len(m[0])
     assert (nr, nc) == (len(ys0), len(xs0)), "lattice changed — bounds differ"
+    auto_margin = mg.derive_margin(xs, ys, MARGIN_FACTOR, MARGIN_CAP)
+    print(f"expected auto margin: {auto_margin:.2f} mm")
 
-    def in_obj(x, y):        # object a or b with mask_margin 2
+    def in_obj(x, y):        # mask margin as the extra derives it
+        if AUTO_MARGIN:
+            return (mg.dist_to_polygons(x, y, RECTS) <= auto_margin
+                    + 1e-9)
         return ((38 <= x <= 82 and 38 <= y <= 82)
                 or (238 <= x <= 282 and 218 <= y <= 262))
 
