@@ -217,12 +217,18 @@ class MaskMesh:
         bmc.set_adaptive_mesh = set_adaptive_wrapper
         pm.generate_points = generate_points_wrapper
 
-        def finalize_shim(positions):
+        def finalize_shim(*args):
+            # klipper revision split: probe.py invokes the callback as
+            # cb(results) (<= v0.12) or cb(probe_offsets, results)
+            # (v0.13+); the positions list is always the LAST argument
+            # (probe.py: self.finalize_callback(self.probe_offsets,
+            # results)). Forward everything else verbatim, including
+            # the return value ("retry" protocol).
             plan = self._plan
             self._plan = None
             if plan is not None:
-                positions = self._expand(plan, pm, positions)
-            return fc(positions)
+                args = args[:-1] + (self._expand(plan, pm, args[-1]),)
+            return fc(*args)
 
         pm.probe_helper.finalize_callback = finalize_shim
         ver = getattr(self.printer, 'get_klippy_git_version', lambda: '')()

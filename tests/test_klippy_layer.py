@@ -85,7 +85,10 @@ class FakeGcmd(dict):
 class FakeProbeHelper:
     def __init__(self):
         self.points = None
-        self.finalize_callback = None
+
+        def _unused(*args):
+            raise AssertionError("finalize_callback not wired")
+        self.finalize_callback = _unused
 
     def update_probe_points(self, points, min_points):
         self.points = [tuple(p) for p in points]
@@ -136,6 +139,7 @@ class FakeBedMesh:
         self.bmc = self
         self._adaptive_ok = adaptive_ok
         self.finalized = []          # what the (shimmed) callback received
+        self.last_offsets = None
 
     def update_config(self, gcmd):
         return None
@@ -144,6 +148,15 @@ class FakeBedMesh:
         return self._adaptive_ok
 
     def probe_finalize(self, positions):
+        self.finalized.append(positions)
+
+
+class FakeBedMeshV13(FakeBedMesh):
+    """klipper v0.13+: probe.py calls finalize_callback(offsets, results)
+    and bed_mesh.probe_finalize takes (offsets, positions)."""
+
+    def probe_finalize(self, offsets, positions):
+        self.last_offsets = offsets
         self.finalized.append(positions)
 
 
@@ -175,13 +188,15 @@ YS = XS
 
 
 def make(enabled=True, zref_mode=ZREF_DISABLED, zero_ref_pos=None,
-         is_round=False, adaptive_ok=True, exclude=None, options=None):
+         is_round=False, adaptive_ok=True, exclude=None, options=None,
+         v13=False):
     pm = FakeProbeManager(XS, YS, zref_mode=zref_mode,
                           zero_ref_pos=zero_ref_pos, is_round=is_round)
-    bmc = FakeBedMesh(pm, adaptive_ok=adaptive_ok)
+    cls = FakeBedMeshV13 if v13 else FakeBedMesh
+    bmc = cls(pm, adaptive_ok=adaptive_ok)
     printer = FakePrinter(bed_mesh=FakeWrap(bmc), exclude=exclude)
     # klippy reality: ProbePointsHelper stores the BOUND finalize cb
-    pm.probe_helper.finalize_callback = bmc.probe_finalize
+    pm.probe_helper.finalize_callback = bmc.probe_finalize  # pyright: ignore[reportAttributeAccessIssue]
     opts = dict(options or {})
     opts.setdefault('mask_enable', enabled)
     cfg = FakeConfig(printer, opts)
@@ -237,6 +252,28 @@ def test_zref_disabled_no_tail():
     pm.probe_helper.points = _serpentine(pm.base, XS, YS)
     mm._apply_mask(pm)
     assert len(pm.probe_helper.points) < len(pm.base)
+
+
+def test_finalize_shim_v13_two_arg_callback():
+    # klipper v0.13+ probe.py: finalize_callback(probe_offsets, results)
+    mm, pm, bmc = make(v13=True)
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+    mm._adaptive = True
+    pm.probe_helper.points = _serpentine(pm.base, XS, YS)
+    mm._apply_mask(pm)
+    probed = [mm_mod._ProbedPoint(x, y, 0.5)
+              for x, y in pm.probe_helper.points]
+    pm.probe_helper.finalize_callback((0.0, 0.0, 0.0), probed)
+    assert bmc.last_offsets == (0.0, 0.0, 0.0)      # untouched passthrough
+    assert len(bmc.finalized[-1]) == len(pm.base)    # expanded to full grid
+
+
+def test_finalize_shim_v13_passthrough_unmasked():
+    mm, pm, bmc = make(v13=True)
+    probed = [mm_mod._ProbedPoint(x, y, 0.5) for x, y in pm.base]
+    pm.probe_helper.finalize_callback((1.0, 2.0, 3.0), probed)
+    assert bmc.last_offsets == (1.0, 2.0, 3.0)
+    assert bmc.finalized[-1] is probed               # identity passthrough
 
 
 # ---------------------------------------------------------------------
