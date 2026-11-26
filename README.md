@@ -90,13 +90,26 @@ seam we wrap; klippy startup re-verifies signatures for real.
   margin dilation plus the fill anchors keep error bounded for
   mid-print re-level use, but a masked cell over a steep unmeasured
   gradient is the residual risk class.
+* Silhouette = max XY PROJECTION, not bed contact. The slicer's
+  `EXCLUDE_OBJECT_DEFINE` polygon spans the whole object envelope
+  (real case: a cone standing on a Ø25 mm foot with a Ø150 mm top —
+  polygon is the Ø150 rim). On tapered/tall parts no kept cell is
+  under the foot (closest was 35 mm out); the min-coverage floor is
+  satisfied by inside-projection cells and never fires for the foot.
+  Stock adaptive has the identical blind spot (same bbox, same
+  lattice), so this is no regression — but it means the mask promises
+  "probe near the print's XY sweep", not "probe under the plastic".
+  v2 candidates: centroid-keep per object (1 cell, cheap, also
+  harmless-on-rings) or first-layer extrusion envelope parsing for
+  true contact area.
 * `mask_margin` default (2 mm) provisional — four real Orca slices
   (2026-11-25, `corpus/real/` + Telegram-sourced) show 2 vs 5 mm is a
   REAL choice on curved footprints: a Ø150 mm cone disc goes 4→12 kept
   cells (all 8 near-edge lattice points sit 4.1 mm outside the circle,
   inside a 50 mm-spacing lattice's edge band). 5 mm's mask matches the
   disc far better; 2 mm probes only the interior and interpolates the
-  part's own outer ring. On straight-edge parts 2 ≡ 5. Margin should
+  rim's XY sweep (see projection note above — the ring is open bed at
+  tall-layer XYs, not contact area). Straight-edge parts: 2 ≡ 5. Margin should
   track lattice spacing (capture the ring just outside every edge),
   not a fixed 2 mm. Stock `adaptive_margin` defaults to 0 and is a
   distinct knob.
