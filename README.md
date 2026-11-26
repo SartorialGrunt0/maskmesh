@@ -32,13 +32,19 @@ Two seams in stock `bed_mesh.py` (zero source modifications):
 2. **`probe_helper.finalize_callback`** — after probing, measured
    points are spliced back into the full lattice. Masked cells are
    filled by IDW (1/d) means of the ring/row/column/2D anchors around
-   them, in the exact lattice order stock expects (`isclose`-checked by
-   `probe_zlist_adjustments`, so any placement bug becomes a loud
-   length/position error instead of a silent wrong mesh).
+   them, in the exact lattice order stock expects. The load-bearing
+   guard here is stock's LENGTH check (`probe_finalize` fails loudly
+   on any count mismatch); its coordinate `isclose` comparison is
+   log-only AND tautological for us (we emit base_point coordinates
+   verbatim), so placement correctness rests on coordinate-keyed fill
+   plans plus the klippy-layer pins in `tests/test_klippy_layer.py` —
+   not on stock raising.
 
 A tiny macro layer captures `printer.exclude_object.objects` polygons
-into the extra before `_BED_MESH_CALIBRATE` runs, so no slicer changes
-are needed beyond ordinary `EXCLUDE_OBJECT_DEFINE` lines.
+into the extra before `_BED_MESH_CALIBRATE` runs (defaulting
+`ADAPTIVE=1`, since masking engages only on an adaptive calibrate —
+same contract as stock adaptive), so no slicer changes are needed
+beyond ordinary `EXCLUDE_OBJECT_DEFINE` lines.
 
 Design law: **fail loud at every seam.** Unknown Klipper version,
 unexpected callback wiring, empty kept-cell set, fill-plan anchors
@@ -57,19 +63,25 @@ less of the bed.
 
 Copies the extra into `klippy/extras`, drops the settings config under
 `config/maskmesh/`, and adds an include line to `printer.cfg` inside a
-`BEGIN/END-MASKMESH-INSTALL` marker block (idempotent; a one-time
-`printer.cfg.maskmesh-bak` is taken; uninstall restores `printer.cfg`
-byte-identical). Aborts early if the installed `bed_mesh.py` lacks a
-seam we wrap; klippy startup re-verifies signatures for real.
+`BEGIN/END-MASKMESH-INSTALL` marker block placed ABOVE the `#*#
+SAVE_CONFIG` autosave header (an include below that header makes
+klipper silently discard every saved value). Idempotent; every run
+that edits `printer.cfg` first writes a timestamped
+`printer.cfg.maskmesh-bak.*`; uninstall removes only the managed block.
+Malformed marker blocks, CRLF files, a second `BED_MESH_CALIBRATE`
+renamer (KAMP), or missing seams abort BEFORE anything is written. An
+edited `maskmesh/mask_mesh_settings.cfg` is kept (use `--force-config`
+to replace it). klippy startup re-verifies seam signatures for real.
 
 ## Layout
 
 | path | what |
 |---|---|
 | `mask_geometry.py` | pure geometry: PIP, margin, membership, path planning, fill plan, expansion (coordinate-normalized keys) |
-| `klippy/mask_mesh.py` | the `[mask_mesh]` extra; seam verification + install at `CONFIGFILE_READY` |
+| `klippy/mask_mesh.py` | the `[mask_mesh]` extra; seam verification + install at `klippy:connect` |
 | `cfg/mask_mesh_settings.cfg` | user-facing `[mask_mesh]` + `BED_MESH_CALIBRATE` wrapper macro |
 | `tests/test_mask_geometry.py` | unit suite (TDD, no klippy import needed) |
+| `tests/test_klippy_layer.py` | klippy-layer pins (fake printer: zero-ref, stale state, fail-loud seams) |
 | `tests/klippy/vp/maskmesh_rig.cfg` | integration rig for the virtual printer |
 | `scripts/vp_deploy.sh` | deploy/remove into the local virtual-printer container |
 | `scripts/vp_enable_probe_switch.py` | injects the analytic (and XY-relief-capable) probe switch into the simulator |
@@ -123,6 +135,18 @@ seam we wrap; klippy startup re-verifies signatures for real.
   nothing under the part).
 * Cells are *kept or dropped whole*: partial cell coverage uses the
   margin rule, not area weighting (area weighting is a v2 candidate).
+* Fill quality: masked z values are convex combinations of real
+  probes, so no filled cell can overshoot its anchors. But anchor
+  SPANS are not bounded — a diagonal staircase layout can leave a
+  masked cell anchored to cells several lattice steps away (or, with
+  very few kept cells, one-sided IDW over as little as one probe).
+  Fewer kept cells than ~sqrt(total) means the mesh is mostly
+  interpolation, not measurement; `MASKMESH_STATUS` reports kept/total
+  so a low-information run is visible.
+* Round beds (`mesh_radius`) are unsupported by design: stock's base
+  points are a DISC, not a rectangle, so a rectangular membership
+  would plan probes outside the printable radius. Masking disables
+  itself loudly on round beds.
 
 ## Upstream path
 
