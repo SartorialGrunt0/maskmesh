@@ -126,7 +126,7 @@ class MaskMesh:
         gcmd.respond_info(
             "mask_mesh: hooks armed=%s enable=%s margin=%s\n"
             "klipper=%s known_good=%s\n"
-            "last calibrate: masked=%s kept=%d/%d"
+            "last calibrate: masked=%s kept=%d/%d%s"
             % (self._hooks_ok, self.enable,
                ("auto (factor %.2f cap %.1f)" % (self.margin_factor,
                                                  self.margin_cap))
@@ -134,7 +134,9 @@ class MaskMesh:
                ver or 'unknown',
                bool(ver) and any(str(ver).startswith(h)
                                 for h in KNOWN_GOOD),
-               run['masked'], run['kept'], run['total']))
+               run['masked'], run['kept'], run['total'],
+               "" if not run.get('reason') else
+               " — " + run['reason']))
 
     # ------------------------------------------------------------------
     # connect-time seam verification (fail-loud)
@@ -237,6 +239,13 @@ class MaskMesh:
         if self.verbose and self._gcmd is not None:
             self._gcmd.respond_info("mask_mesh: " + msg)
 
+    def _disable(self, reason, total=0):
+        # every full-grid fallback path records WHY, so MASKMESH_STATUS
+        # answers "why was nothing masked?" without grepping the log
+        self._last_run = {'masked': False, 'kept': 0, 'total': total,
+                          'reason': reason}
+        self._respond(reason + " — masking disabled")
+
     def _live_polygons(self):
         """Current EXCLUDE_OBJECT polygons, mirroring what stock
         set_adaptive_mesh reads at calibrate time. None = no
@@ -257,24 +266,29 @@ class MaskMesh:
         self._polygons = []
         self._last_run = None
         if not (self.enable and self._adaptive and polys):
+            if self.enable:
+                reason = ("calibrate ran non-adaptive (no ADAPTIVE=1)"
+                          if not self._adaptive else
+                          "no object polygons available")
+                self._last_run = {'masked': False, 'kept': 0, 'total': 0,
+                                  'reason': reason}
             return
         if self._scan_method:
-            self._respond("rapid_scan method active — masking disabled")
+            self._disable("rapid_scan method active")
             return
         if self._manual_method:
-            self._respond("manual probe method — masking disabled")
+            self._disable("manual probe method")
             return
         if pm.substitutes:
-            self._respond("faulty regions configured — masking disabled")
+            self._disable("faulty regions configured")
             return
         if getattr(pm, 'is_round', False):
-            self._respond("round bed — masking disabled (the lattice is"
-                          " not a full rectangle; cells could be probed"
-                          " off-bed)")
+            self._disable("round bed (lattice is not a full rectangle;"
+                          " cells could be probed off-bed)")
             return
         base = pm.get_base_points()
         if len(base) < 4:
-            self._respond("grid too small — masking disabled")
+            self._disable("grid too small")
             return
         xs = _unique_sorted(base, lambda p: p[0])
         ys = _unique_sorted(base, lambda p: p[1])
@@ -287,8 +301,8 @@ class MaskMesh:
             mode = "fixed"
         self._last_margin = margin
         if mg.polygons_outside_lattice(xs, ys, polys, margin):
-            self._respond("all polygons outside the mesh area — masking "
-                          "disabled (stale defines or bad coords?)")
+            self._disable("all polygons outside the mesh area (stale"
+                          " defines or bad coords?)")
             return
         membership = path = None
         for _ in range(3):
@@ -309,8 +323,9 @@ class MaskMesh:
             # update_probe_points(min_points=3) would fail the whole
             # calibrate with a config error — degrade to full grid,
             # loudly, instead
-            self._respond("kept %d cells (<3) after margin growth —"
-                          " full grid" % len(path or []))
+            self._disable("kept %d cells (<3) after margin growth —"
+                          " full grid probed" % len(path or []),
+                          total=len(base))
             return
         plan = mg.build_fill_plan(base, membership, path, xs, ys)
         if len(plan['path']) == len(base):
@@ -334,6 +349,19 @@ class MaskMesh:
         self._respond("masked calibrate: %d/%d cells probed "
                       "(margin %.2f %s)"
                       % (len(plan['path']), len(base), margin, mode))
+        # file-only run detail: greppable ground truth for first-layer
+        # debugging (which cells, which polygons, what margin)
+        bbox = "none"
+        if polys:
+            fx = [p[0] for ring in polys for p in ring]
+            fy = [p[1] for ring in polys for p in ring]
+            bbox = "%.1f,%.1f-%.1f,%.1f" % (min(fx), min(fy),
+                                           max(fx), max(fy))
+        logging.info("mask_mesh: run detail: %d polygon(s) bbox[%s];"
+                     " margin %.2f %s; probed cells: %s"
+                     % (len(polys), bbox, margin, mode,
+                        " ".join("%.1f,%.1f" % (p[0], p[1])
+                                 for p in plan['path'])))
 
     def _expand(self, plan, pm, positions):
         probed = list(positions)
@@ -347,6 +375,10 @@ class MaskMesh:
             # hand the raw list to stock, loudly
             self._respond("length mismatch (%d vs %d) — passthrough"
                           % (len(probed), len(plan['path'])))
+            self._last_run = {'masked': False, 'kept': 0,
+                              'total': len(plan['base_points']),
+                              'reason': "finalize length mismatch —"
+                                        " raw passthrough to stock"}
             return positions
         full = mg.expand_positions(plan['base_points'], plan,
                                    [p.bed_z for p in probed])

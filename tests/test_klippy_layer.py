@@ -78,6 +78,9 @@ class FakeGcmd(dict):
     def error(self, msg):
         raise _Err(msg)
 
+    def respond_info(self, msg):
+        self.setdefault('_responses', []).append(msg)
+
 
 class FakeProbeHelper:
     def __init__(self):
@@ -250,6 +253,31 @@ def test_round_bed_disables_masking_loudly(caplog):
         mm._apply_mask(pm)
     assert pm.probe_helper.points == _serpentine(pm.base, XS, YS)  # full
     assert "round" in caplog.text.lower()
+    assert mm._last_run and not mm._last_run['masked']
+    assert "round" in mm._last_run['reason'].lower()
+
+
+def test_disable_reasons_surface_in_status():
+    # every full-grid fallback must answer "why was nothing masked?"
+    # through MASKMESH_STATUS, not just the log
+    def status_text(mm):
+        g = FakeGcmd()
+        mm.cmd_MASKMESH_STATUS(g)
+        return "".join(g.get('_responses') or [])
+
+    mm, pm, bmc = make(is_round=True)
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+    mm._adaptive = True
+    pm.probe_helper.points = _serpentine(pm.base, XS, YS)
+    mm._apply_mask(pm)
+    assert "round" in status_text(mm).lower()
+
+    mm2, pm2, _ = make(adaptive_ok=False)
+    mm2.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+    mm2._adaptive = False
+    pm2.probe_helper.points = _serpentine(pm2.base, XS, YS)
+    mm2._apply_mask(pm2)
+    assert "non-adaptive" in status_text(mm2)
 
 
 # ---------------------------------------------------------------------
