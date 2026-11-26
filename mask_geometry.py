@@ -31,6 +31,24 @@ def derive_margin(grid_xs, grid_ys, factor=0.5, cap=25.0):
     return min(factor * d, cap)
 
 
+def polygons_outside_lattice(grid_xs, grid_ys, polygons, margin=0.0):
+    """True iff NO polygon can touch the lattice box expanded by margin.
+    Exact for single rings: a polygon touching the box necessarily has a
+    bounding box that intersects it (so no false rejections). Callers
+    must treat True as a loud mask-disable, not a silent zero-mask."""
+    if not polygons or not grid_xs or not grid_ys:
+        return False
+    lo_x, hi_x = grid_xs[0] - margin, grid_xs[-1] + margin
+    lo_y, hi_y = grid_ys[0] - margin, grid_ys[-1] + margin
+    for poly in polygons:
+        pxs = [p[0] for p in poly]
+        pys = [p[1] for p in poly]
+        if min(pxs) <= hi_x and max(pxs) >= lo_x \
+                and min(pys) <= hi_y and max(pys) >= lo_y:
+            return False
+    return True
+
+
 def point_in_polygon(x, y, poly, holes=()):
     """Ray-cast crossing-number point-in-polygon with hole support.
 

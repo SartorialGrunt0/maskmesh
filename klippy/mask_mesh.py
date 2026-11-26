@@ -47,7 +47,10 @@ def _unique_sorted(coords, key):
 class MaskMesh:
     def __init__(self, config):
         self.printer = config.get_printer()
-        self.enable = config.getboolean('mask_enable', True)
+        # default OFF: masking is an explicit opt-in (the shipped cfg
+        # sets it True; a bare [mask_mesh] section must not silently
+        # change meshing behavior)
+        self.enable = config.getboolean('mask_enable', False)
         # unset => derived per calibrate from the adapted lattice
         # spacing (mg.derive_margin); an explicit value pins it.
         self.margin = config.getfloat('mask_margin', None, minval=0.0)
@@ -242,6 +245,10 @@ class MaskMesh:
             margin = self.margin
             mode = "fixed"
         self._last_margin = margin
+        if mg.polygons_outside_lattice(xs, ys, self._polygons, margin):
+            self._respond("all polygons outside the mesh area — masking "
+                          "disabled (stale defines or bad coords?)")
+            return
         membership = path = None
         for _ in range(3):
             membership = mg.build_membership(xs, ys, self._polygons,
