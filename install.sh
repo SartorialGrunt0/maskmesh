@@ -113,17 +113,52 @@ backup_cfg() {
     cp -p "$1" "$1.maskmesh-bak.$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
 }
 
-renamer_check() {
-    # one rename per command in klipper: a second BED_MESH_CALIBRATE
-    # renamer (KAMP's Adaptive_Meshing) = startup error state
-    local f
-    for f in "$CONFIG_DIR"/*.cfg "$CONFIG_DIR"/*/*.cfg; do
+resolve_includes() {
+    # every .cfg klipper will actually LOAD: printer.cfg plus its
+    # transitive [include] tree (relative to each including file's
+    # dir, globs expanded). Dated config backups (printer-*.cfg) sit
+    # in the same directory but are not part of any tree — scanning
+    # the raw directory flagged their stale renamers.
+    local -a queue=("$1")
+    local -A seen=()
+    while ((${#queue[@]})); do
+        local f="${queue[0]}"; queue=("${queue[@]:1}")
         [[ -f "$f" ]] || continue
-        [[ "$f" == "$CFG"* ]] && continue
-        if grep -Eq 'rename_existing:\s*_?BED_MESH_CALIBRATE' "$f"; then
-            die "another macro renames BED_MESH_CALIBRATE in ${f#$CONFIG_DIR/} — Klipper allows ONE renamer (this is KAMP's signature). Uninstall it first."
-        fi
+        local key; key="$(readlink -f "$f")"
+        [[ -n "${seen[$key]:-}" ]] && continue
+        seen["$key"]=1
+        echo "$key"
+        local dir line inc re
+        dir="$(dirname "$f")"
+        re='^[[:space:]]*\[include[[:space:]]+([^]]+)\]'
+        while IFS= read -r line; do
+            [[ "$line" =~ $re ]] || continue
+            inc="${BASH_REMATCH[1]}"
+            for m in "$dir"/$inc; do queue+=("$m"); done
+        done < "$f"
     done
+}
+
+renamer_check() {
+    # klipper MERGES duplicate [gcode_macro BED_MESH_CALIBRATE]
+    # sections (last definition wins silently). Any other active
+    # BED_MESH_CALIBRATE renamer in the load tree therefore means
+    # someone's macro is about to vanish without a klippy error —
+    # exactly the silent class this project refuses.
+    local f hit=()
+    while IFS= read -r f; do
+        [[ "$f" == "$CFG"/* ]] && continue
+        if grep -Eq '^[[:space:]]*rename_existing:[[:space:]]*_BED_MESH_CALIBRATE[[:space:]]*$' "$f"; then
+            die "active KAMP-style renamer of BED_MESH_CALIBRATE in ${f#$CONFIG_DIR/} — Klipper silently merges duplicate macros (last definition wins). Comment it out before installing (a commented-out copy in a config backup is harmless)."
+        fi
+        if grep -Eq '^[[:space:]]*rename_existing:[[:space:]]*[A-Z0-9_]*BED_MESH_CALIBRATE[[:space:]]*$' "$f"; then
+            hit+=("${f#$CONFIG_DIR/}")
+        fi
+    done < <(resolve_includes "$PRINTER_CFG")
+    if ((${#hit[@]})); then
+        echo "WARNING: BED_MESH_CALIBRATE macros also defined in: ${hit[*]}" >&2
+        echo "WARNING: klipper merges duplicate macro sections — the maskmesh copy (loaded last) wins; the others go inert silently. Comment them out if that is not intended." >&2
+    fi
 }
 
 # ------------------------------------------------------------------

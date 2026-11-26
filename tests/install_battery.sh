@@ -80,13 +80,30 @@ ln -s real.cfg "$R/s7/printer_data/config/printer.cfg"
 ck "S7 still a symlink" "[[ -L '$R/s7/printer_data/config/printer.cfg' ]]"
 ck "S7 target has block" "grep -q 'BEGIN-MASKMESH' '$R/s7/printer_data/config/real.cfg'"
 
-# ---- S8: KAMP-style renamer elsewhere in tree -> abort
+# ---- S8: KAMP-style renamer IN THE LOAD TREE (included) -> abort
 mkroot s8
-printf '[printer]\n[bed_mesh]\n[exclude_object]\n' > "$R/s8/printer_data/config/printer.cfg"
-printf '[gcode_macro BED_MESH_CALIBRATE]\nrename_existing: BED_MESH_CALIBRATE_ADAPTIVE\ngcode:\n  BED_MESH_CALIBRATE_ADAPTIVE\n' > "$R/s8/printer_data/config/kamp.cfg"
+printf '[printer]\n[bed_mesh]\n[exclude_object]\n[include kamp.cfg]\n' > "$R/s8/printer_data/config/printer.cfg"
+printf '[gcode_macro BED_MESH_CALIBRATE]\nrename_existing: _BED_MESH_CALIBRATE\ngcode:\n  _BED_MESH_CALIBRATE\n' > "$R/s8/printer_data/config/kamp.cfg"
 "$REPO/install.sh" --klipper-dir "$R/s8/klipper" --config-dir "$R/s8/printer_data/config" >"$R/s8.log" 2>&1; rc=$?
 ck "S8 aborts on renamer" "[[ $rc -ne 0 ]] && grep -qi 'renamer' '$R/s8.log'"
 ck "S8 cfg untouched" "! grep -q 'maskmesh' '$R/s8/printer_data/config/printer.cfg'"
+
+# ---- S8b: dated config backup holding a KAMP renamer is NOT in the
+# include tree -> must NOT abort (false positive seen on real printer)
+mkroot s8b
+printf '[printer]\n[bed_mesh]\n[exclude_object]\n' > "$R/s8b/printer_data/config/printer.cfg"
+printf '[gcode_macro BED_MESH_CALIBRATE]\nrename_existing: _BED_MESH_CALIBRATE\ngcode:\n  _BED_MESH_CALIBRATE\n' > "$R/s8b/printer_data/config/printer-20250530_143936.cfg"
+"$REPO/install.sh" --klipper-dir "$R/s8b/klipper" --config-dir "$R/s8b/printer_data/config" >"$R/s8b.log" 2>&1
+ck "S8b backup-only renamer installs" "grep -q 'installed:' '$R/s8b.log'"
+
+# ---- S8c: commented-out renamer (user disabled their KAMP) -> clean
+mkroot s8c
+printf '[printer]\n[bed_mesh]\n[exclude_object]\n[include KAMP_Settings.cfg]\n' > "$R/s8c/printer_data/config/printer.cfg"
+printf '#[MaskMesh A/B: disabled] [include ./KAMP/Adaptive_Meshing.cfg]\n' > "$R/s8c/printer_data/config/KAMP_Settings.cfg"
+mkdir -p "$R/s8c/printer_data/config/KAMP"
+printf '[gcode_macro BED_MESH_CALIBRATE]\n#rename_existing: _BED_MESH_CALIBRATE\ngcode:\n  M117 dead\n' > "$R/s8c/printer_data/config/KAMP/Adaptive_Meshing.cfg"
+"$REPO/install.sh" --klipper-dir "$R/s8c/klipper" --config-dir "$R/s8c/printer_data/config" >"$R/s8c.log" 2>&1
+ck "S8c commented renamer installs" "grep -q 'installed:' '$R/s8c.log'"
 
 # ---- S9: modern-real bed_mesh.py passes the seam preflight (S1 used it)
 ck "S9 real-klipper preflight" "grep -q 'installed:' '$R/s1.log'"

@@ -371,6 +371,19 @@ class MaskMesh:
 
     def _expand(self, plan, pm, positions):
         probed = list(positions)
+        # klipper revisions differ in the container: pre-v0.13 pass
+        # ProbePoint objects (bed_x/bed_y/bed_z attrs); v0.13+ pass
+        # homing.probing_move() positions — plain [x, y, z] lists.
+        # Output MUST match the input container: stock probe_finalize
+        # maps p.bed_z or p[0]/p[1]/p[2] per its own revision.
+        # (live crash 2026-11-26: 'list' object has no 'bed_z'.)
+        list_form = bool(probed) and isinstance(probed[0], (list, tuple))
+
+        def xyz(p):
+            if isinstance(p, (list, tuple)):
+                return p[0], p[1], p[2]
+            return p.bed_x, p.bed_y, p.bed_z
+
         tail = None
         if pm.get_zero_ref_mode() == ZREF_MODE_PROBE:
             # stock put the ref probe last; the length contract below
@@ -387,8 +400,11 @@ class MaskMesh:
                                         " raw passthrough to stock"}
             return positions
         full = mg.expand_positions(plan['base_points'], plan,
-                                   [p.bed_z for p in probed])
-        shim = [_ProbedPoint(x, y, z) for x, y, z in full]
+                                   [xyz(p)[2] for p in probed])
+        if list_form:
+            shim = [[x, y, z] for x, y, z in full]
+        else:
+            shim = [_ProbedPoint(x, y, z) for x, y, z in full]
         if tail is not None:
             shim.append(tail)
         return shim

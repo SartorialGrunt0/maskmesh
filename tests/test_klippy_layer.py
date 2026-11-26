@@ -261,16 +261,21 @@ def test_finalize_shim_v13_two_arg_callback():
     mm._adaptive = True
     pm.probe_helper.points = _serpentine(pm.base, XS, YS)
     mm._apply_mask(pm)
-    probed = [mm_mod._ProbedPoint(x, y, 0.5)
-              for x, y in pm.probe_helper.points]
+    # v0.13 truth: probe_session.pull_probed_results() returns
+    # homing.probing_move() positions — plain [x, y, z] LISTS, not
+    # objects (live crash 2026-11-26: 'list' has no attribute 'bed_z')
+    probed = [[x, y, 0.5] for x, y in pm.probe_helper.points]
     pm.probe_helper.finalize_callback((0.0, 0.0, 0.0), probed)
     assert bmc.last_offsets == (0.0, 0.0, 0.0)      # untouched passthrough
-    assert len(bmc.finalized[-1]) == len(pm.base)    # expanded to full grid
+    got = bmc.finalized[-1]
+    assert len(got) == len(pm.base)                  # expanded to full grid
+    # container-type parity: bed_mesh v0.13 maps p[0], p[1], p[2]
+    assert all(isinstance(p, list) and len(p) == 3 for p in got)
 
 
 def test_finalize_shim_v13_passthrough_unmasked():
     mm, pm, bmc = make(v13=True)
-    probed = [mm_mod._ProbedPoint(x, y, 0.5) for x, y in pm.base]
+    probed = [[x, y, 0.5] for x, y in pm.base]
     pm.probe_helper.finalize_callback((1.0, 2.0, 3.0), probed)
     assert bmc.last_offsets == (1.0, 2.0, 3.0)
     assert bmc.finalized[-1] is probed               # identity passthrough
