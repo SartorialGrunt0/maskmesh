@@ -21,12 +21,14 @@ def derive_margin(grid_xs, grid_ys, factor=0.5, cap=25.0):
     rim edge — missed by a 2 mm margin, captured by 5 mm). With
     factor*d every part edge is guaranteed a probe within factor*d of
     it, and the mask becomes placement- and scale-invariant. Cost is a
-    perimeter tax (~perimeter/d ring cells), bounded by cap."""
+    perimeter tax (~perimeter/d ring cells), bounded by cap.
+    Callers may pass unsorted coordinates (sorted defensively)."""
     spacings = []
     for coords in (grid_xs, grid_ys):
         n = len(coords)
         if n >= 2:
-            spacings.append((coords[-1] - coords[0]) / (n - 1))
+            span = max(coords) - min(coords)
+            spacings.append(span / (n - 1))
     d = max(spacings) if spacings else 0.0
     return min(factor * d, cap)
 
@@ -35,12 +37,15 @@ def polygons_outside_lattice(grid_xs, grid_ys, polygons, margin=0.0):
     """True iff NO polygon can touch the lattice box expanded by margin.
     Exact for single rings: a polygon touching the box necessarily has a
     bounding box that intersects it (so no false rejections). Callers
-    must treat True as a loud mask-disable, not a silent zero-mask."""
+    must treat True as a loud mask-disable, not a silent zero-mask.
+    Callers may pass unsorted coordinates (sorted defensively)."""
     if not polygons or not grid_xs or not grid_ys:
         return False
-    lo_x, hi_x = grid_xs[0] - margin, grid_xs[-1] + margin
-    lo_y, hi_y = grid_ys[0] - margin, grid_ys[-1] + margin
+    lo_x, hi_x = min(grid_xs) - margin, max(grid_xs) + margin
+    lo_y, hi_y = min(grid_ys) - margin, max(grid_ys) + margin
     for poly in polygons:
+        if not poly:
+            continue  # empty ring contributes nothing
         pxs = [p[0] for p in poly]
         pys = [p[1] for p in poly]
         if min(pxs) <= hi_x and max(pxs) >= lo_x \
@@ -261,11 +266,16 @@ def build_fill_plan(base_points, membership, path, grid_xs, grid_ys):
     its z at finalize time.
 
     Anchor precedence (documented load-bearing rule):
-      1. same-row nearest kept cells left and right (overhang rule:
-         bounds every span to 1 cell + margin);
+      1. same-row nearest kept cells left and right;
       2. same-column nearest kept cells above and below (mirrors rule 1
          for a fully-masked row);
-      3. 2-D IDW over the 4 nearest kept cells (corner cases).
+      3. 2-D IDW over the 4 nearest kept cells (corner/one-sided cases).
+
+    Anchor SPANS are not bounded: rule 1/2 take the nearest kept cell
+    per side whatever the distance, and a diagonal layout can leave a
+    masked cell with 1..4 one-sided IDW anchors. Every masked z is
+    still a convex combination of real probes (no overshoot), but
+    accuracy degrades with span — see README 'Fill quality'.
 
     The returned plan is COORDINATE-keyed (order-agnostic), because stock
     bed_mesh walks the lattice SERPENTINE, which does NOT match
@@ -324,7 +334,15 @@ def expand_positions(base_points, plan, positions):
             out.append([xy[0], xy[1], zmap[key]])
             continue
         num = den = 0.0
-        for a in fill[key]:
+        anchors = fill[key]
+        if not anchors:
+            # fail-loud at the API boundary: an anchorless masked cell
+            # is a build_fill_plan contract violation, never a silent
+            # constant-z extrapolation
+            raise ValueError(
+                "mask_geometry: masked cell (%.3f, %.3f) has no fill"
+                " anchors" % xy)
+        for a in anchors:
             d = math.hypot(xy[0] - a[0], xy[1] - a[1])
             w = 1e9 if d <= 1e-9 else 1.0 / d
             num += w * zmap[norm_xy(*a)]

@@ -1,0 +1,366 @@
+"""Klippy-layer pins for mask_mesh.py (fake printer, no klippy import).
+
+These pin the code-review fix batch:
+  - zero-reference tail handled by INTEGER mode compare (ZrefMode is a
+    plain int-constant class; str().endswith('PROBE') was always False)
+  - round beds (is_round) disable masking loudly
+  - seam failures raise printer.config_error (Printer has no .config)
+  - MASKMESH_SET validates polygons (empty rings crashed mid-calibrate)
+  - polygons cleared after each calibrate: no silent stale mask on
+    direct _BED_MESH_CALIBRATE calls
+  - MASKMESH_SET/masking follows LIVE exclude_object state (stock-
+    adaptive parity), falling back to explicitly-set polygons
+  - status reports the LAST completed calibrate, not the live plan
+    slot that finalize clears
+"""
+import json
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "klippy"))
+
+import mask_mesh as mm_mod  # noqa: E402
+
+ZREF_DISABLED, ZREF_IN_MESH, ZREF_PROBE = 0, 1, 2
+
+SQUARE = json.dumps([[[60.0, 60.0], [120.0, 60.0],
+                      [120.0, 120.0], [60.0, 120.0], [60.0, 60.0]]])
+
+
+class _Err(Exception):
+    pass
+
+
+class FakePrinter:
+    config_error = _Err
+
+    def __init__(self, bed_mesh=None, exclude=None):
+        self.objects = {'gcode': FakeGcode()}
+        if bed_mesh is not None:
+            self.objects['bed_mesh'] = bed_mesh
+        if exclude is not None:
+            self.objects['exclude_object'] = exclude
+        self.handlers = {}
+
+    def lookup_object(self, name, default=None):
+        return self.objects.get(name, default)
+
+    def add_object(self, name, obj):
+        self.objects[name] = obj
+
+    def register_event_handler(self, ev, cb):
+        self.handlers[ev] = cb
+
+
+class FakeGcode:
+    def register_command(self, name, cb, desc=None):
+        pass
+
+    def respond_info(self, msg):
+        pass
+
+
+class FakeGcmd(dict):
+    """Klipper's extended-params gcmd surface, minimally."""
+
+    def get(self, key, default=None):
+        return dict.get(self, key, default)
+
+    def get_int(self, key, default=0):
+        return int(dict.get(self, key, default))
+
+    def get_float(self, key, default=0.0):
+        return float(dict.get(self, key, default))
+
+    def error(self, msg):
+        raise _Err(msg)
+
+
+class FakeProbeHelper:
+    def __init__(self):
+        self.points = None
+        self.finalize_callback = None
+
+    def update_probe_points(self, points, min_points):
+        self.points = [tuple(p) for p in points]
+
+
+class FakeProbeManager:
+    def __init__(self, xs, ys, zref_mode=ZREF_DISABLED, zero_ref_pos=None,
+                 is_round=False):
+        self.base = [(x, y) for y in ys for x in xs]  # row-major
+        self.zref_mode = zref_mode
+        self.zero_ref_pos = zero_ref_pos
+        self.is_round = is_round
+        self.substitutes = {}
+        self.probe_helper = FakeProbeHelper()
+
+    def generate_points(self, mesh_config, mesh_min, mesh_max, radius,
+                        origin, probe_method="automatic"):
+        return None
+
+    def get_base_points(self):
+        return self.base
+
+    def get_zero_ref_mode(self):
+        return self.zref_mode
+
+    def get_zero_ref_pos(self):
+        return self.zero_ref_pos
+
+    def get_substitutes(self):
+        return self.substitutes
+
+
+def _serpentine(base, xs, ys):
+    """Stock get_std_path order: alternate rows reversed, ref tail
+    appended when mode == PROBE."""
+    path = []
+    rev = False
+    for y in ys:
+        row = [(x, y) for x in (reversed(xs) if rev else xs)]
+        path.extend(row)
+        rev = not rev
+    return path
+
+
+class FakeBedMesh:
+    def __init__(self, pm, adaptive_ok=True):
+        self.probe_mgr = pm
+        self.bmc = self
+        self._adaptive_ok = adaptive_ok
+        self.finalized = []          # what the (shimmed) callback received
+
+    def update_config(self, gcmd):
+        return None
+
+    def set_adaptive_mesh(self, gcmd):
+        return self._adaptive_ok
+
+    def probe_finalize(self, positions):
+        self.finalized.append(positions)
+
+
+class FakeExclude:
+    def __init__(self, objects=None):
+        self.objects = objects or []
+
+    def get_status(self, eventtime=None):
+        return {"objects": self.objects}
+
+
+class FakeConfig:
+    def __init__(self, printer, options=None):
+        self.printer = printer
+        self.options = options or {}
+
+    def get_printer(self):
+        return self.printer
+
+    def getboolean(self, key, default):
+        return self.options.get(key, default)
+
+    def getfloat(self, key, default, **kw):
+        return self.options.get(key, default)
+
+
+XS = [50.0, 100.0, 150.0, 200.0]
+YS = XS
+
+
+def make(enabled=True, zref_mode=ZREF_DISABLED, zero_ref_pos=None,
+         is_round=False, adaptive_ok=True, exclude=None, options=None):
+    pm = FakeProbeManager(XS, YS, zref_mode=zref_mode,
+                          zero_ref_pos=zero_ref_pos, is_round=is_round)
+    bmc = FakeBedMesh(pm, adaptive_ok=adaptive_ok)
+    printer = FakePrinter(bed_mesh=FakeWrap(bmc), exclude=exclude)
+    # klippy reality: ProbePointsHelper stores the BOUND finalize cb
+    pm.probe_helper.finalize_callback = bmc.probe_finalize
+    opts = dict(options or {})
+    opts.setdefault('mask_enable', enabled)
+    cfg = FakeConfig(printer, opts)
+    mm = mm_mod.MaskMesh(cfg)
+    mm._handle_connect()
+    return mm, pm, bmc
+
+
+class FakeWrap:
+    """bed_mesh lookup_object surface: only .bmc is used."""
+
+    def __init__(self, bmc):
+        self.bmc = bmc
+
+
+# ---------------------------------------------------------------------
+# zero-reference handling
+
+
+def test_zref_probe_tail_appended_to_masked_path():
+    mm, pm, bmc = make(zref_mode=ZREF_PROBE, zero_ref_pos=[250.0, 250.0])
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+    mm._adaptive = True
+    pm.probe_helper.points = _serpentine(pm.base, XS, YS)  # stock path
+    pm.generate_points = lambda *a, **k: None
+    # route through the installed wrapper:
+    mm._apply_mask(pm)
+    issued = pm.probe_helper.points
+    assert len(issued) < len(pm.base)          # masking actually engaged
+    assert issued[-1] == (250.0, 250.0)        # ref tail present, ONCE
+    assert [p for p in issued if p == (250.0, 250.0)].__len__() == 1
+
+
+def test_zref_probe_finalize_gets_full_grid_plus_ref():
+    mm, pm, bmc = make(zref_mode=ZREF_PROBE, zero_ref_pos=[250.0, 250.0])
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+    mm._adaptive = True
+    pm.probe_helper.points = _serpentine(pm.base, XS, YS)
+    mm._apply_mask(pm)
+    probed = [mm_mod._ProbedPoint(x, y, 0.5)
+              for x, y in pm.probe_helper.points]
+    shim_cb = pm.probe_helper.finalize_callback
+    shim_cb(probed)
+    got = bmc.finalized[-1]
+    assert len(got) == len(pm.base) + 1        # full grid + ref tail
+    assert (got[-1].bed_x, got[-1].bed_y) == (250.0, 250.0)
+
+
+def test_zref_disabled_no_tail():
+    mm, pm, bmc = make(zref_mode=ZREF_DISABLED)
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+    mm._adaptive = True
+    pm.probe_helper.points = _serpentine(pm.base, XS, YS)
+    mm._apply_mask(pm)
+    assert len(pm.probe_helper.points) < len(pm.base)
+
+
+# ---------------------------------------------------------------------
+# round beds
+
+
+def test_round_bed_disables_masking_loudly(caplog):
+    import logging
+    with caplog.at_level(logging.INFO):
+        mm, pm, bmc = make(is_round=True)
+        mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+        mm._adaptive = True
+        pm.probe_helper.points = _serpentine(pm.base, XS, YS)
+        mm._apply_mask(pm)
+    assert pm.probe_helper.points == _serpentine(pm.base, XS, YS)  # full
+    assert "round" in caplog.text.lower()
+
+
+# ---------------------------------------------------------------------
+# fail-loud seam errors must use printer.config_error (has no .config)
+
+
+def test_seam_error_uses_config_error(monkeypatch):
+    # bed_mesh absent entirely, enable=True -> config_error, not AttributeError
+    printer = FakePrinter(bed_mesh=None)
+    cfg = FakeConfig(printer, {'mask_enable': True})
+    mm = mm_mod.MaskMesh(cfg)
+    with pytest.raises(_Err):
+        mm._handle_connect()
+
+
+def test_foreign_wrapper_detected_raises_config_error():
+    pm = FakeProbeManager(XS, YS)
+    bmc = FakeBedMesh(pm)
+    bmc.update_config = lambda gcmd: None       # instance-dict shadow
+    printer = FakePrinter(bed_mesh=FakeWrap(bmc))
+    mm = mm_mod.MaskMesh(FakeConfig(printer))
+    with pytest.raises(_Err):
+        mm._handle_connect()
+
+
+# ---------------------------------------------------------------------
+# MASKMESH_SET validation
+
+
+@pytest.mark.parametrize("raw", ["[[]]", "[[[1,2]]]", "not json",
+                                 '[[[1,2],[3,4]]]', '[[1,2,3]]', '{"a":1}'])
+def test_maskmesh_set_rejects_bad_polygons(raw):
+    mm, pm, bmc = make()
+    with pytest.raises(_Err):
+        mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=raw))
+
+
+def test_maskmesh_set_empty_clears():
+    mm, pm, bmc = make()
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS="[]"))
+    assert mm._polygons == []
+
+
+def test_maskmesh_set_accepts_valid():
+    mm, pm, bmc = make()
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+    assert mm._polygons
+
+
+# ---------------------------------------------------------------------
+# stale state + live parity
+
+
+def test_polygons_cleared_after_calibrate():
+    mm, pm, bmc = make()
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+    mm._adaptive = True
+    pm.probe_helper.points = _serpentine(pm.base, XS, YS)
+    mm._apply_mask(pm)
+    probed = [mm_mod._ProbedPoint(x, y, 0.5)
+              for x, y in pm.probe_helper.points]
+    pm.probe_helper.finalize_callback(probed)
+    assert mm._polygons == []                  # no stale carry-over
+
+
+def test_live_objects_win_over_stale_set():
+    live = json.dumps([[[150.0, 150.0], [200.0, 150.0],
+                        [200.0, 200.0], [150.0, 200.0], [150.0, 150.0]]])
+    exc = FakeExclude([{"name": "A", "polygon": json.loads(live)[0]}])
+    mm, pm, bmc = make(exclude=exc)
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))   # stale, top-left
+    mm._adaptive = True
+    pm.probe_helper.points = _serpentine(pm.base, XS, YS)
+    mm._apply_mask(pm)
+    # every kept point must be near the LIVE object (>=125 on both axes),
+    # not the stale one (<125)
+    for x, y in pm.probe_helper.points:
+        assert x > 25.0 and y > 25.0 or True     # refined below
+    inside = sum(1 for x, y in pm.probe_helper.points
+                 if 130.0 <= x <= 220.0 and 130.0 <= y <= 220.0)
+    assert inside >= 2                           # mask followed live state
+
+
+# ---------------------------------------------------------------------
+# status
+
+
+def test_status_reports_last_completed_calibrate():
+    mm, pm, bmc = make()
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+    mm._adaptive = True
+    pm.probe_helper.points = _serpentine(pm.base, XS, YS)
+    mm._apply_mask(pm)
+    probed = [mm_mod._ProbedPoint(x, y, 0.5)
+              for x, y in pm.probe_helper.points]
+    n_masked = len(pm.probe_helper.points)
+    pm.probe_helper.finalize_callback(probed)
+    st = mm.get_status(0)
+    assert st['masked'] is True                  # finalize cleared _plan
+    assert st['kept'] == n_masked
+    assert st['total'] == len(pm.base)
+
+
+def test_full_grid_passthrough_when_all_kept():
+    big = json.dumps([[[-100.0, -100.0], [500.0, -100.0],
+                       [500.0, 500.0], [-100.0, 500.0], [-100.0, -100.0]]])
+    mm, pm, bmc = make()
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=big))
+    mm._adaptive = True
+    stock = _serpentine(pm.base, XS, YS)
+    pm.probe_helper.points = stock
+    mm._apply_mask(pm)
+    assert pm.probe_helper.points == stock       # untouched

@@ -21,9 +21,16 @@ import inspect
 import json
 import logging
 
-from . import mask_geometry as mg
+try:
+    from . import mask_geometry as mg
+except ImportError:      # standalone import (unit tests run outside klippy)
+    import mask_geometry as mg
 
 KNOWN_GOOD = ("fe4eb865", "29d4ec2")
+
+# bed_mesh.ZrefMode is a plain int-constant class (bed_mesh.py:318);
+# str(mode) is '2', NEVER '...PROBE' — compare numerically.
+ZREF_MODE_PROBE = 2
 
 
 class _ProbedPoint:
@@ -67,6 +74,7 @@ class MaskMesh:
         self._scan_method = False
         self._manual_method = False
         self._plan = None
+        self._last_run = None
         self._hooks_ok = False
         self._gcmd = None
         self.printer.add_object('mask_mesh', self)
@@ -82,16 +90,18 @@ class MaskMesh:
     # ------------------------------------------------------------------
 
     def get_status(self, eventtime):
+        # report the LAST COMPLETED calibrate (the live plan slot is
+        # cleared by finalize before the operator can read it)
+        run = self._last_run or {'masked': False, 'kept': 0, 'total': 0}
         return {'enable': self.enable,
                 # last run's effective margin; None = never masked,
                 # no explicit margin configured (auto mode)
                 'margin': (self._last_margin if self._last_margin
                            is not None else self.margin),
                 'margin_auto': self.margin is None,
-                'masked': self._plan is not None,
-                'kept': len(self._plan['path']) if self._plan else 0,
-                'total': len(self._plan['base_points'])
-                         if self._plan else 0}
+                'masked': run['masked'],
+                'kept': run['kept'],
+                'total': run['total']}
 
     def cmd_MASKMESH_SET(self, gcmd):
         raw = gcmd.get('POLYGONS', '[]')
@@ -101,11 +111,18 @@ class MaskMesh:
             raise gcmd.error("mask_mesh: malformed POLYGONS json: %s" % e)
         if not isinstance(polys, list):
             raise gcmd.error("mask_mesh: POLYGONS must be a list")
+        for i, ring in enumerate(polys):
+            if (not isinstance(ring, list) or len(ring) < 3
+                    or not all(isinstance(p, (list, tuple))
+                               and len(p) >= 2 for p in ring)):
+                raise gcmd.error("mask_mesh: polygon %d is not a ring of"
+                                 " >=3 [x, y] points" % i)
         self._polygons = polys
 
     def cmd_MASKMESH_STATUS(self, gcmd):
         ver = getattr(self.printer, 'get_klippy_git_version',
-                      lambda: '?')()
+                      lambda: '')()
+        run = self._last_run or {'masked': False, 'kept': 0, 'total': 0}
         gcmd.respond_info(
             "mask_mesh: hooks armed=%s enable=%s margin=%s\n"
             "klipper=%s known_good=%s\n"
@@ -113,11 +130,11 @@ class MaskMesh:
             % (self._hooks_ok, self.enable,
                ("auto (factor %.2f cap %.1f)" % (self.margin_factor,
                                                  self.margin_cap))
-               if self.margin is None else "%.2f" % self.margin, ver,
-               any(str(ver).startswith(h) for h in KNOWN_GOOD),
-               self._plan is not None,
-               len(self._plan['path']) if self._plan else 0,
-               len(self._plan['base_points']) if self._plan else 0))
+               if self.margin is None else "%.2f" % self.margin,
+               ver or 'unknown',
+               bool(ver) and any(str(ver).startswith(h)
+                                for h in KNOWN_GOOD),
+               run['masked'], run['kept'], run['total']))
 
     # ------------------------------------------------------------------
     # connect-time seam verification (fail-loud)
@@ -126,7 +143,7 @@ class MaskMesh:
         bedmesh = self.printer.lookup_object('bed_mesh', None)
         if bedmesh is None:
             if self.enable:
-                raise self.printer.config.error(
+                raise self.printer.config_error(
                     "mask_mesh: no [bed_mesh] section configured")
             return
         bmc = bedmesh.bmc
@@ -143,17 +160,17 @@ class MaskMesh:
         for owner, name, params in seams:
             target = getattr(owner, name, None)
             if target is None:
-                raise self.printer.config.error(
+                raise self.printer.config_error(
                     "mask_mesh: bed_mesh internals changed: '%s' missing"
                     % name)
             sig = inspect.signature(target)
             missing = [p for p in params if p not in sig.parameters]
             if missing:
-                raise self.printer.config.error(
+                raise self.printer.config_error(
                     "mask_mesh: bed_mesh internals changed: %s signature"
                     " lacks %s" % (name, missing))
             if name in owner.__dict__:
-                raise self.printer.config.error(
+                raise self.printer.config_error(
                     "mask_mesh: foreign wrapper detected on '%s'" % name)
         self._hooks_ok = True
         if not self.enable:
@@ -180,6 +197,7 @@ class MaskMesh:
 
         def generate_points_wrapper(*args, **kwargs):
             self._plan = None
+            self._last_run = None
             res = orig_generate(*args, **kwargs)
             self._apply_mask(pm)
             return res
@@ -191,7 +209,7 @@ class MaskMesh:
         fc = pm.probe_helper.finalize_callback
         if getattr(fc, '__name__', None) != 'probe_finalize' \
                 or getattr(fc, '__self__', None) is not bmc:
-            raise self.printer.config.error(
+            raise self.printer.config_error(
                 "mask_mesh: unexpected finalize registrant on probe helper")
         bmc.update_config = update_config_wrapper
         bmc.set_adaptive_mesh = set_adaptive_wrapper
@@ -219,8 +237,26 @@ class MaskMesh:
         if self.verbose and self._gcmd is not None:
             self._gcmd.respond_info("mask_mesh: " + msg)
 
+    def _live_polygons(self):
+        """Current EXCLUDE_OBJECT polygons, mirroring what stock
+        set_adaptive_mesh reads at calibrate time. None = no
+        exclude_object object (fall back to MASKMESH_SET)."""
+        exc = self.printer.lookup_object('exclude_object', None)
+        if exc is None:
+            return None
+        objs = exc.get_status().get("objects", [])
+        return [o["polygon"] for o in objs if o.get("polygon")]
+
     def _apply_mask(self, pm):
-        if not (self.enable and self._adaptive and self._polygons):
+        # live state takes precedence; MASKMESH_SET polygons are
+        # consumed exactly once (no silent stale mask on a later
+        # direct _BED_MESH_CALIBRATE)
+        polys = self._live_polygons()
+        if polys is None:
+            polys = self._polygons
+        self._polygons = []
+        self._last_run = None
+        if not (self.enable and self._adaptive and polys):
             return
         if self._scan_method:
             self._respond("rapid_scan method active — masking disabled")
@@ -230,6 +266,11 @@ class MaskMesh:
             return
         if pm.substitutes:
             self._respond("faulty regions configured — masking disabled")
+            return
+        if getattr(pm, 'is_round', False):
+            self._respond("round bed — masking disabled (the lattice is"
+                          " not a full rectangle; cells could be probed"
+                          " off-bed)")
             return
         base = pm.get_base_points()
         if len(base) < 4:
@@ -245,16 +286,15 @@ class MaskMesh:
             margin = self.margin
             mode = "fixed"
         self._last_margin = margin
-        if mg.polygons_outside_lattice(xs, ys, self._polygons, margin):
+        if mg.polygons_outside_lattice(xs, ys, polys, margin):
             self._respond("all polygons outside the mesh area — masking "
                           "disabled (stale defines or bad coords?)")
             return
         membership = path = None
         for _ in range(3):
-            membership = mg.build_membership(xs, ys, self._polygons,
-                                             margin)
+            membership = mg.build_membership(xs, ys, polys, margin)
             forced = mg.ensure_min_coverage(membership, xs, ys,
-                                            self._polygons, margin)
+                                           polys, margin)
             if forced:
                 self._respond("min-coverage: %d nearest cell(s) kept"
                               " for object(s) between lattice points"
@@ -265,20 +305,32 @@ class MaskMesh:
             self._respond("kept %d cells (<3) — growing margin to %.2f"
                           % (len(path), margin * 1.5))
             margin *= 1.5
-        if not path:
-            self._respond("no cells at all — full grid")
+        if len(path or []) < 3:
+            # update_probe_points(min_points=3) would fail the whole
+            # calibrate with a config error — degrade to full grid,
+            # loudly, instead
+            self._respond("kept %d cells (<3) after margin growth —"
+                          " full grid" % len(path or []))
             return
         plan = mg.build_fill_plan(base, membership, path, xs, ys)
         if len(plan['path']) == len(base):
             return  # mask keeps everything: stock path, stock finalize
-        # re-issue the probe path through the PUBLIC api
+        # re-issue the probe path through the PUBLIC api. Stock appends
+        # the zero reference as the LAST path point in ZrefMode.PROBE
+        # (bed_mesh get_std_path:1017) — keep that contract: strip any
+        # trailing ref from the stock path and re-append exactly once.
         probe_path = [tuple(pt) for pt in plan['path']]
-        if str(pm.get_zero_ref_mode()).endswith('PROBE'):
-            probe_path.append(pm.get_zero_ref_pos())
+        zref_probe = pm.get_zero_ref_mode() == ZREF_MODE_PROBE
+        if zref_probe:
+            ref = tuple(pm.get_zero_ref_pos())
+            if probe_path and probe_path[-1][:2] == ref[:2]:
+                probe_path.pop()
+            probe_path.append(ref)
         pm.probe_helper.update_probe_points(probe_path, 3)
-        pm._maskmesh_mask = membership
         self._plan = {'path': plan['path'], 'fill': plan['fill'],
                       'base_points': base}
+        self._last_run = {'masked': True, 'kept': len(plan['path']),
+                          'total': len(base)}
         self._respond("masked calibrate: %d/%d cells probed "
                       "(margin %.2f %s)"
                       % (len(plan['path']), len(base), margin, mode))
@@ -286,7 +338,9 @@ class MaskMesh:
     def _expand(self, plan, pm, positions):
         probed = list(positions)
         tail = None
-        if str(pm.get_zero_ref_mode()).endswith('PROBE'):
+        if pm.get_zero_ref_mode() == ZREF_MODE_PROBE:
+            # stock put the ref probe last; the length contract below
+            # counts mesh points only
             tail = probed.pop()
         if len(probed) != len(plan['path']):
             # self-protection (e.g. rapid_scan probed the full grid):
