@@ -51,15 +51,32 @@ unexpected callback wiring, empty kept-cell set, fill-plan anchors
 missing — all raise config/runtime errors instead of quietly meshing
 less of the bed.
 
+To diagnose a live install, run `MASKMESH_STATUS`: it reports hook
+arm state, the Klipper-version warranty, the effective margin, and the
+last calibrate's `masked= kept/total` — with a `— reason` suffix whenever
+masking fell back to the full grid, so a fallback always explains itself.
+
+
 ## Layout
 
 ## Install (real printers)
+
+Prerequisites: your printer's config tree must have an `[exclude_object]`
+section (the wrapper macro raises without it), and your slicer must emit
+`EXCLUDE_OBJECT_DEFINE` lines — in OrcaSlicer that's the "send exclude
+objects with G-code" print setting (Cura emits them by default). No other
+slicer changes are needed: masking engages on an ordinary adaptive
+`BED_MESH_CALIBRATE`.
 
 ```bash
 ./install.sh                      # install or upgrade
 ./install.sh uninstall            # remove cleanly
 ./install.sh --klipper-dir DIR --config-dir DIR   # non-default layout
 ```
+
+Run it as the printer's klipper user (`sudo -u klipper ./install.sh`) —
+it needs no sudo and refuses to run as root, because root-owned files in
+the install dirs break klipper's SAVE_CONFIG permissions.
 
 Copies the extra into `klippy/extras`, drops the settings config under
 `config/maskmesh/`, and adds an include line to `printer.cfg` inside a
@@ -88,6 +105,18 @@ to replace it). klippy startup re-verifies seam signatures for real.
 | `scripts/vp_relief_test.py` | end-to-end: tilted-bed plane → masked calibrate → assert every cell |
 
 ## Validation status
+
+Run the portable gates with:
+
+```bash
+python -m pytest tests/ -q        # unit geometry + klippy-layer pins
+bash tests/install_battery.sh     # installer scenarios (needs a ~/klipper checkout)
+```
+
+Both run in CI on every push and pull request. The `vp_*` scripts and
+`tests/klippy/vp/maskmesh_rig.cfg` are the author's virtual-printer dev
+harness (they expect a local `~/virtual-printer` rig); they are not needed
+to use or test MaskMesh.
 
 * Unit geometry: green (`pytest tests/`).
 * Virtual-printer integration: green. `vp_relief_test.py` runs a full
