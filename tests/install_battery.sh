@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-#!/usr/bin/env bash
 # install.sh scenario battery — synthetic roots only, never real configs
 set -u
+set +e  # scenarios capture expected nonzero rcs; an inherited -e would
+        # abort mid-run (caught: `bash -e` died at S4 before the tail)
 R="${MM_TEST_SCRATCH:-$HOME/.maskmesh-install-test}"
-REPO=/home/clifgall/maskmesh
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." >/dev/null 2>&1 && pwd)"
+[ -n "$REPO" ] || { echo "battery: cannot locate repo root" >&2; exit 2; }
 rm -rf "$R"; mkdir -p "$R"
 
 mkroot() {  # $1 = root name
@@ -130,5 +132,33 @@ ck "S11 cfg untouched, no backup" "[[ '$md5a' == \$(md5sum '$R/s11/printer_data/
 # ---- S12: git tree untouched by installer syntax check
 cd "$REPO" && ck "S12 no dirty pyc" "! git status --porcelain | grep -q pycache"
 
+# ---- S13: root guard refuses uid 0 BEFORE ANY write (id shim, not real sudo)
+# fresh root so placement is pinned: with the guard, NOTHING may appear
+# (extras files, config/maskmesh dir, backups); a guard moved past the
+# extras-copy would fail this.
+mkdir -p "$R/shim"
+printf '#!/bin/sh\nif [ "$1" = "-u" ]; then echo 0; else /usr/bin/id "$@"; fi\n' > "$R/shim/id"
+chmod +x "$R/shim/id"
+mkroot s13
+printf '[printer]\n[bed_mesh]\n[exclude_object]\n' > "$R/s13/printer_data/config/printer.cfg"
+md5c=$(md5sum "$R/s13/printer_data/config/printer.cfg" | cut -d' ' -f1)
+PATH="$R/shim:$PATH" "$REPO/install.sh" --klipper-dir "$R/s13/klipper" --config-dir "$R/s13/printer_data/config" >"$R/s13.log" 2>&1; rc=$?
+ck "S13 refuses uid 0 with guidance" "[[ \$rc -eq 1 ]] && grep -q 'refusing to run as root' '$R/s13.log'"
+ck "S13 cfg untouched" "[[ '$md5c' == \$(md5sum '$R/s13/printer_data/config/printer.cfg' | cut -d' ' -f1) ]]"
+ck "S13 no extras written" "! ls '$R/s13/klipper/klippy/extras/'mask_* >/dev/null 2>&1"
+ck "S13 no config dir, no backups" "! ls '$R/s13/printer_data/config/maskmesh' >/dev/null 2>&1 && ! ls '$R/s13/printer_data/config/'*.maskmesh-bak* >/dev/null 2>&1"
+
+# ---- S15: macro gates the ADAPTIVE default on mask_mesh.enable —
+# opt-out must restore STOCK meshing, not silently stay adaptive.
+mkroot s15
+printf '[printer]\n[bed_mesh]\n[exclude_object]\n' > "$R/s15/printer_data/config/printer.cfg"
+"$REPO/install.sh" --klipper-dir "$R/s15/klipper" --config-dir "$R/s15/printer_data/config" >"$R/s15.log" 2>&1; rc=$?
+ck "S15 install ok" "[[ $rc -eq 0 ]]"
+ck "S15 ADAPTIVE gated on enable" "grep -Eq 'ADAPTIVE. not in params and printer.mask_mesh.enable' '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
+
 echo "-----"
 echo "PASS=$PASS FAIL=$FAIL"
+# Fail-closed: CI must go RED when any scenario fails (an echo-only tail
+# would exit 0 and the step could never fail — caught on the first CI run:
+# 16 failing scenarios reported as a passing check).
+[[ "$FAIL" -eq 0 ]] || exit 1

@@ -94,6 +94,7 @@ class MaskMesh:
         # cleared by finalize before the operator can read it)
         run = self._last_run or {'masked': False, 'kept': 0, 'total': 0}
         return {'enable': self.enable,
+                'reason': run.get('reason'),
                 # last run's effective margin; None = never masked,
                 # no explicit margin configured (auto mode)
                 'margin': (self._last_margin if self._last_margin
@@ -128,8 +129,11 @@ class MaskMesh:
             "klipper=%s known_good=%s\n"
             "last calibrate: masked=%s kept=%d/%d%s"
             % (self._hooks_ok, self.enable,
-               ("auto (factor %.2f cap %.1f)" % (self.margin_factor,
-                                                 self.margin_cap))
+               ("auto (factor %.2f cap %.1f%s)"
+                % (self.margin_factor, self.margin_cap,
+                   (", derived %.2f on last masked run"
+                    % self._last_margin)
+                   if self._last_margin is not None else ""))
                if self.margin is None else "%.2f" % self.margin,
                ver or 'unknown',
                bool(ver) and any(str(ver).startswith(h)
@@ -156,6 +160,7 @@ class MaskMesh:
             (bmc, 'probe_finalize', ('positions',)),
             (pm, 'generate_points',
              ('mesh_config', 'mesh_min', 'mesh_max', 'radius', 'origin')),
+            (pm, 'start_probe', ('gcmd',)),
             (pm.probe_helper, 'update_probe_points',
              ('points', 'min_points')),
         ]
@@ -199,10 +204,23 @@ class MaskMesh:
 
         def generate_points_wrapper(*args, **kwargs):
             self._plan = None
+            return orig_generate(*args, **kwargs)
+
+        # masking is computed at the REAL CALIBRATE BOUNDARY: bed_mesh
+        # cmd_BED_MESH_CALIBRATE -> update_config -> generate_points ->
+        # probe_mgr.start_probe. Diagnostic callers (bed_mesh dump ->
+        # dump_calibration) reach update_config+generate_points but
+        # NEVER start_probe, so they can no longer clobber the last-
+        # calibrate record (round-2 audit HIGH).
+        orig_start_probe = pm.start_probe
+        if getattr(orig_start_probe, '__name__', None) != 'start_probe':
+            raise self.printer.config_error(
+                "mask_mesh: unexpected start_probe registrant")
+
+        def start_probe_wrapper(*args, **kwargs):
             self._last_run = None
-            res = orig_generate(*args, **kwargs)
             self._apply_mask(pm)
-            return res
+            return orig_start_probe(*args, **kwargs)
 
         # bed_mesh wires probe_finalize into ProbePointsHelper as a BOUND
         # method at config init — patching bmc.probe_finalize is invisible
@@ -216,6 +234,7 @@ class MaskMesh:
         bmc.update_config = update_config_wrapper
         bmc.set_adaptive_mesh = set_adaptive_wrapper
         pm.generate_points = generate_points_wrapper
+        pm.start_probe = start_probe_wrapper
 
         def finalize_shim(*args):
             # klipper revision split: probe.py invokes the callback as
@@ -245,11 +264,14 @@ class MaskMesh:
         if self.verbose and self._gcmd is not None:
             self._gcmd.respond_info("mask_mesh: " + msg)
 
-    def _disable(self, reason, total=0):
-        # every full-grid fallback path records WHY, so MASKMESH_STATUS
-        # answers "why was nothing masked?" without grepping the log
-        self._last_run = {'masked': False, 'kept': 0, 'total': total,
+    def _disable(self, reason, total=0, kept=0):
+        # every full-grid fallback records WHY, and the REAL grid size,
+        # so MASKMESH_STATUS numbers match what was actually probed
+        # (round-2: kept=0/0 after a 49-probe fallback read like
+        # 'never calibrated'); a disabled run derives no margin.
+        self._last_run = {'masked': False, 'kept': kept, 'total': total,
                           'reason': reason}
+        self._last_margin = None
         self._respond(reason + " — masking disabled")
 
     def _live_polygons(self):
@@ -260,7 +282,11 @@ class MaskMesh:
         if exc is None:
             return None
         objs = exc.get_status().get("objects", [])
-        return [o["polygon"] for o in objs if o.get("polygon")]
+        polys = [o["polygon"] for o in objs if o.get("polygon")]
+        # empty live list must NOT shadow explicit MASKMESH_SET polygons
+        # (an [exclude_object] with no objects defined yet otherwise
+        # silently drops them and misattributes the reason)
+        return polys or None
 
     def _apply_mask(self, pm):
         # live state takes precedence; MASKMESH_SET polygons are
@@ -271,30 +297,32 @@ class MaskMesh:
             polys = self._polygons
         self._polygons = []
         self._last_run = None
+        base = pm.get_base_points()
         if not (self.enable and self._adaptive and polys):
-            if self.enable:
-                reason = ("calibrate ran non-adaptive (no ADAPTIVE=1)"
-                          if not self._adaptive else
-                          "no object polygons available")
-                self._last_run = {'masked': False, 'kept': 0, 'total': 0,
-                                  'reason': reason}
+            if not self.enable:
+                reason = "mask_enable is False (stock meshing)"
+            elif not self._adaptive:
+                reason = "calibrate ran non-adaptive (no ADAPTIVE=1)"
+            else:
+                reason = "no object polygons available"
+            self._last_run = {'masked': False, 'kept': 0,
+                              'total': len(base), 'reason': reason}
             return
         if self._scan_method:
-            self._disable("rapid_scan method active")
+            self._disable("rapid_scan method active", total=len(base))
             return
         if self._manual_method:
-            self._disable("manual probe method")
+            self._disable("manual probe method", total=len(base))
             return
         if pm.substitutes:
-            self._disable("faulty regions configured")
+            self._disable("faulty regions configured", total=len(base))
             return
         if getattr(pm, 'is_round', False):
             self._disable("round bed (lattice is not a full rectangle;"
-                          " cells could be probed off-bed)")
+                          " cells could be probed off-bed)", total=len(base))
             return
-        base = pm.get_base_points()
         if len(base) < 4:
-            self._disable("grid too small")
+            self._disable("grid too small", total=len(base))
             return
         xs = _unique_sorted(base, lambda p: p[0])
         ys = _unique_sorted(base, lambda p: p[1])
@@ -308,7 +336,7 @@ class MaskMesh:
         self._last_margin = margin
         if mg.polygons_outside_lattice(xs, ys, polys, margin):
             self._disable("all polygons outside the mesh area (stale"
-                          " defines or bad coords?)")
+                          " defines or bad coords?)", total=len(base))
             return
         membership = path = None
         for _ in range(3):
@@ -331,11 +359,17 @@ class MaskMesh:
             # loudly, instead
             self._disable("kept %d cells (<3) after margin growth —"
                           " full grid probed" % len(path or []),
-                          total=len(base))
+                          total=len(base), kept=len(path or []))
             return
         plan = mg.build_fill_plan(base, membership, path, xs, ys)
         if len(plan['path']) == len(base):
-            return  # mask keeps everything: stock path, stock finalize
+            # mask keeps everything: stock path, stock finalize — still
+            # record WHY nothing was masked (fail-loud law: every full-grid
+            # outcome explains itself in MASKMESH_STATUS)
+            self._last_run = {'masked': False, 'kept': len(base),
+                              'total': len(base),
+                              'reason': "mask kept every lattice cell"}
+            return
         # re-issue the probe path through the PUBLIC api. Stock appends
         # the zero reference as the LAST path point in ZrefMode.PROBE
         # (bed_mesh get_std_path:1017) — keep that contract: strip any
@@ -394,7 +428,8 @@ class MaskMesh:
             # hand the raw list to stock, loudly
             self._respond("length mismatch (%d vs %d) — passthrough"
                           % (len(probed), len(plan['path'])))
-            self._last_run = {'masked': False, 'kept': 0,
+            self._last_run = {'masked': False,
+                              'kept': len(probed),
                               'total': len(plan['base_points']),
                               'reason': "finalize length mismatch —"
                                         " raw passthrough to stock"}

@@ -2,3 +2,5 @@
 __pycache__/
 *.pyc
 corpus/real/
+.hermes/
+.pytest_cache/
