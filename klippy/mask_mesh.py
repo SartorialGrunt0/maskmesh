@@ -405,18 +405,26 @@ class MaskMesh:
 
     def _expand(self, plan, pm, positions):
         probed = list(positions)
-        # klipper revisions differ in the container: pre-v0.13 pass
-        # ProbePoint objects (bed_x/bed_y/bed_z attrs); v0.13+ pass
-        # homing.probing_move() positions — plain [x, y, z] lists.
-        # Output MUST match the input container: stock probe_finalize
-        # maps p.bed_z or p[0]/p[1]/p[2] per its own revision.
-        # (live crash 2026-11-26: 'list' object has no 'bed_z'.)
-        list_form = bool(probed) and isinstance(probed[0], (list, tuple))
-
-        def xyz(p):
-            if isinstance(p, (list, tuple)):
+        # klipper revisions differ in the container: pre-v0.13 pass probe
+        # results from manual_probe — `probe_result` NAMEDTUPLES, which ARE
+        # tuples — while v0.13+ pass homing.probing_move() positions, plain
+        # [x, y, z] LISTS. An isinstance(..., (list, tuple)) form test thus
+        # misreads the namedtuple revision and emits plain lists, which
+        # that revision's bed_mesh.probe_finalize rejects (p.bed_x) AFTER all
+        # probing is paid for. Decide by ATTRIBUTE PRESENCE, then emit a
+        # holder that revision's own reader understands.
+        head = probed[0] if probed else None
+        attr_form = head is not None and hasattr(head, 'bed_z')
+        if attr_form:
+            # bed_mesh of this revision reads p.bed_x/.bed_y/.bed_z, so hand
+            # back our own attribute holder — probe_result itself carries
+            # six fields (test_x/test_y/test_z) and is deliberately not
+            # reconstructed.
+            def xyz(p):
+                return p.bed_x, p.bed_y, p.bed_z
+        else:
+            def xyz(p):
                 return p[0], p[1], p[2]
-            return p.bed_x, p.bed_y, p.bed_z
 
         tail = None
         if pm.get_zero_ref_mode() == ZREF_MODE_PROBE:
@@ -436,10 +444,10 @@ class MaskMesh:
             return positions
         full = mg.expand_positions(plan['base_points'], plan,
                                    [xyz(p)[2] for p in probed])
-        if list_form:
-            shim = [[x, y, z] for x, y, z in full]
-        else:
+        if attr_form:
             shim = [_ProbedPoint(x, y, z) for x, y, z in full]
+        else:
+            shim = [[x, y, z] for x, y, z in full]
         if tail is not None:
             shim.append(tail)
         return shim
