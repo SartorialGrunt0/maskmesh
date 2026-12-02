@@ -39,6 +39,16 @@ SAVE_RE='^#\*# *<*-* *SAVE_CONFIG'
 
 die() { echo "maskmesh install: $*" >&2; exit 1; }
 
+# The install writes only inside the Klipper user's home (klippy/extras,
+# config/). Running it via sudo drops ROOT-owned files there, which then
+# break klipper's SAVE_CONFIG permissions — and the script needs no sudo
+# at all when run as the printer's user.
+if [[ "$(id -u)" -eq 0 ]]; then
+    die "refusing to run as root: files would land ROOT-owned inside the
+klipper user's install dirs and break SAVE_CONFIG permissions. Run as the
+printer's klipper user instead, e.g.: sudo -u klipper ./install.sh"
+fi
+
 [[ -d "$B" ]] || die "no klippy/extras under '$KLIPPER_DIR' — pass --klipper-dir"
 [[ -f "$KLIPPER_DIR/klippy/extras/bed_mesh.py" ]] \
     || die "bed_mesh.py not found under '$KLIPPER_DIR' — wrong klipper dir?"
