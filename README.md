@@ -52,12 +52,10 @@ missing — all raise config/runtime errors instead of quietly meshing
 less of the bed.
 
 To diagnose a live install, run `MASKMESH_STATUS`: it reports hook
-arm state, the Klipper-version warranty, the effective margin, and the
-last calibrate's `masked= kept/total` — with a `— reason` suffix whenever
-masking fell back to the full grid, so a fallback always explains itself.
-
-
-## Layout
+arm state, the Klipper-version warranty, the margin setting (its
+derivation policy in auto mode), and the last calibrate's `masked=
+kept/total` — with a `— reason` suffix whenever masking fell back to
+the full grid, so a fallback always explains itself.
 
 ## Install (real printers)
 
@@ -66,7 +64,8 @@ section (the wrapper macro raises without it), and your slicer must emit
 `EXCLUDE_OBJECT_DEFINE` lines — in OrcaSlicer that's the "send exclude
 objects with G-code" print setting (Cura emits them by default). No other
 slicer changes are needed: masking engages on an ordinary adaptive
-`BED_MESH_CALIBRATE`.
+`BED_MESH_CALIBRATE`. To opt out without uninstalling, set
+`mask_enable: False` in `maskmesh/mask_mesh_settings.cfg` and reload.
 
 ```bash
 ./install.sh                      # install or upgrade
@@ -76,7 +75,11 @@ slicer changes are needed: masking engages on an ordinary adaptive
 
 Run it as the printer's klipper user (`sudo -u klipper ./install.sh`) —
 it needs no sudo and refuses to run as root, because root-owned files in
-the install dirs break klipper's SAVE_CONFIG permissions.
+the install dirs break klipper's SAVE_CONFIG permissions. If MaskMesh
+was ever installed with sudo on this machine, fix ownership first
+(`sudo chown -R <klipper-user> printer_data/config
+~/klipper/klippy/extras/mask_*`), then the uninstall runs as the
+printer user.
 
 Copies the extra into `klippy/extras`, drops the settings config under
 `config/maskmesh/`, and adds an include line to `printer.cfg` inside a
