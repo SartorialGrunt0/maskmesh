@@ -3,7 +3,7 @@
 # install.sh scenario battery — synthetic roots only, never real configs
 set -u
 R="${MM_TEST_SCRATCH:-$HOME/.maskmesh-install-test}"
-REPO=/home/clifgall/maskmesh
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 rm -rf "$R"; mkdir -p "$R"
 
 mkroot() {  # $1 = root name
@@ -142,3 +142,7 @@ ck "S13 cfg+backups untouched by guard run" "[[ '$md5b' == \$(md5sum '$R/s1/prin
 
 echo "-----"
 echo "PASS=$PASS FAIL=$FAIL"
+# Fail-closed: CI must go RED when any scenario fails (an echo-only tail
+# would exit 0 and the step could never fail — caught on the first CI run:
+# 16 failing scenarios reported as a passing check).
+[[ "$FAIL" -eq 0 ]] || exit 1
