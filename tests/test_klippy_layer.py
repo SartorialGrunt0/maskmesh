@@ -120,6 +120,9 @@ class FakeProbeManager:
     def get_substitutes(self):
         return self.substitutes
 
+    def start_probe(self, gcmd):
+        self.probing = True
+
 
 def _serpentine(base, xs, ys):
     """Stock get_std_path order: alternate rows reversed, ref tail
@@ -397,8 +400,8 @@ def test_live_objects_win_over_stale_set():
     mm._apply_mask(pm)
     # every kept point must be near the LIVE object (>=125 on both axes),
     # not the stale one (<125)
-    for x, y in pm.probe_helper.points:
-        assert x > 25.0 and y > 25.0 or True     # refined below
+    assert all(not (50.0 <= x <= 125.0 and 50.0 <= y <= 125.0)
+               for x, y in pm.probe_helper.points)  # no stale cells
     inside = sum(1 for x, y in pm.probe_helper.points
                  if 130.0 <= x <= 220.0 and 130.0 <= y <= 220.0)
     assert inside >= 2                           # mask followed live state
@@ -439,3 +442,114 @@ def test_full_grid_passthrough_when_all_kept():
     assert run and not run['masked']
     assert run['kept'] == run['total'] > 0
     assert run.get('reason')
+
+
+# ---------------------------------------------------------------------
+# round-2 pins: calibrate-boundary anchoring + honest grid numbers
+
+def test_start_probe_wrapper_applies_mask():
+    mm, pm, bmc = make()
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+    mm._adaptive = True
+    pm.probe_helper.points = _serpentine(pm.base, XS, YS)
+    pm.start_probe(FakeGcmd())            # via the installed wrapper
+    assert pm.probing                        # stock probe session started
+    assert len(pm.probe_helper.points) < len(pm.base)
+    assert mm._last_run and mm._last_run['masked'] is True
+
+
+def test_dump_path_leaves_last_run_intact():
+    # bed_mesh dump: update_config + generate_points, NEVER start_probe
+    mm, pm, bmc = make()
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+    mm._adaptive = True
+    pm.probe_helper.points = _serpentine(pm.base, XS, YS)
+    mm._apply_mask(pm)
+    probed = [mm_mod._ProbedPoint(x, y, 0.5)
+              for x, y in pm.probe_helper.points]
+    pm.probe_helper.finalize_callback(probed)
+    truth = dict(mm._last_run)
+    bmc.update_config(FakeGcmd())
+    pm.generate_points(None, None, None, None, None)
+    assert mm._last_run == truth           # diagnostics cannot clobber
+    assert mm._plan is None
+
+
+def test_get_status_exposes_reason():
+    mm, pm, bmc = make(is_round=True)
+    mm._adaptive = True
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+    mm._apply_mask(pm)
+    st = mm.get_status(0.0)
+    assert 'round bed' in st['reason']
+    assert st['masked'] is False
+
+
+def test_disable_paths_report_real_totals():
+    for name, setup in (('scan', lambda mm, pm: setattr(mm, '_scan_method', True)),
+                        ('manual', lambda mm, pm: setattr(mm, '_manual_method', True)),
+                        ('substitutes', lambda mm, pm: pm.substitutes.update({'r': []}))):
+        mm, pm, bmc = make()
+        mm._adaptive = True
+        setup(mm, pm)
+        mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+        mm._apply_mask(pm)
+        assert mm._last_run['total'] == len(pm.base), name
+        assert mm._last_run['reason'], name
+        assert mm.get_status(0.0)['reason'], name
+
+
+def test_grid_too_small_reports_real_total():
+    mm, pm, bmc = make()
+    pm.base = pm.base[:2]
+    mm._adaptive = True
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+    mm._apply_mask(pm)
+    assert mm._last_run['total'] == 2
+
+
+def test_lt3_kept_records_kept_not_zero():
+    mm, pm, bmc = make(options={'mask_margin': 0.0})
+    tiny = json.dumps([[[99.0, 99.0], [101.0, 99.0], [101.0, 101.0],
+                       [99.0, 101.0], [99.0, 99.0]]])
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=tiny))
+    mm._adaptive = True
+    mm._apply_mask(pm)
+    run = mm._last_run
+    assert run['masked'] is False
+    assert run['total'] == len(pm.base)
+    # the reason's own count must agree with the kept field
+    assert run['kept'] == int(run['reason'].split()[1]) < 3
+
+
+def test_mismatch_kept_counts_real_probes():
+    mm, pm, bmc = make()
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+    mm._adaptive = True
+    pm.probe_helper.points = _serpentine(pm.base, XS, YS)
+    mm._apply_mask(pm)
+    assert mm._plan
+    full = [mm_mod._ProbedPoint(x, y, 0.5)
+            for x, y in _serpentine(pm.base, XS, YS)]
+    pm.probe_helper.finalize_callback(full)   # scan-style count mismatch
+    assert mm._last_run['masked'] is False
+    assert mm._last_run['kept'] == len(full)
+
+
+def test_empty_live_objects_fall_back_to_set():
+    exc = FakeExclude([])   # [exclude_object] present, no objects yet
+    mm, pm, bmc = make(exclude=exc)
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+    mm._adaptive = True
+    pm.probe_helper.points = _serpentine(pm.base, XS, YS)
+    mm._apply_mask(pm)
+    assert mm._last_run['masked'] is True
+
+
+def test_enable_false_guard_explains_itself():
+    mm, pm, bmc = make(enabled=False)
+    mm._adaptive = True
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+    mm._apply_mask(pm)
+    assert mm._last_run['reason'].startswith('mask_enable')
+    assert mm._last_run['total'] == len(pm.base)
