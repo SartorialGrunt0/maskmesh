@@ -1,0 +1,142 @@
+# Installation
+
+## Prerequisites
+
+1. **`[exclude_object]` in your config tree.** The wrapper macro raises without
+   it (and can be silenced — see opting out below). Klipper's built-in
+   exclude-object support ships with `[exclude_object]`; Mainsail/Fluoroline
+   "exclude objects" setups already have it.
+2. **Your slicer emits `EXCLUDE_OBJECT_DEFINE` lines.** OrcaSlicer: the
+   "send exclude objects with G-code" print setting. Cura emits them by default.
+   Nothing else about the slicer needs to change — masking engages on an
+   ordinary adaptive `BED_MESH_CALIBRATE`.
+3. **No other `BED_MESH_CALIBRATE` renamer.** KAMP's `Adaptive_Meshing` renames
+   the same command; klipper honours one rename per command, so the two
+   macros collide (silently last-loaded-wins in some layouts, startup error in
+   others). The installer resolves your **include tree** and aborts when it finds
+   a competing renamer — commented-out lines are inert, dated `printer-*.cfg`
+   backups inside `config/` are not scanned, includes are. Uninstall KAMP's
+   adaptive meshing first.
+4. A `[bed_mesh]` section, obviously; `MASKMESH_STATUS` and the seam check
+   both complain if it is missing.
+
+## Run it as the printer's klipper user
+
+```bash
+git clone https://github.com/SartorialGrunt0/maskmesh
+cd maskmesh
+sudo -u klipper ./install.sh        # install, or upgrade over an old copy
+```
+
+Every write lands inside the klipper user's home
+(`klipper/klippy/extras`, `printer_data/config`), so no sudo is needed — and
+the script **refuses to run as root**, because root-owned files there break
+klipper's `SAVE_CONFIG` permissions later.
+
+If MaskMesh was ever installed with sudo on this machine, repair ownership
+first, then install/uninstall as the printer user:
+
+```bash
+sudo chown -R klipper /home/klipper/klipper/klippy/extras/mask_* \
+                    /home/klipper/printer_data/config
+```
+
+## Commands
+
+```bash
+./install.sh                      # install / upgrade
+./install.sh uninstall            # remove the managed parts
+./install.sh --klipper-dir DIR --config-dir DIR    # non-default layout
+./install.sh --force-config       # replace an edited settings file
+```
+
+Directory detection order for each: explicit flag → `$KLIPPER_DIR` /
+`$CONFIG_DIR` → `~/klipper` and `~/printer_data/config`. If the layout is
+unusual, pass the flags — the installer aborts with a clear message when
+`klippy/extras` is not under the resolved klipper dir.
+
+## What the installer touches
+
+| target | what |
+|---|---|
+| `<klipper>/klippy/extras/mask_mesh.py` | the `[mask_mesh]` extra |
+| `<klipper>/klippy/extras/mask_geometry.py` | the pure-geometry module it imports |
+| `<config>/maskmesh/mask_mesh_settings.cfg` | `[mask_mesh]` settings + `BED_MESH_CALIBRATE` wrapper macro |
+| `<config>/printer.cfg` | one include line, inside a marker block |
+
+The include block sits **above** the `#*# ...` SAVE_CONFIG autosave header,
+between the literal `# BEGIN-MASKMESH-INSTALL` and `# END-MASKMESH-INSTALL`
+lines. This is not cosmetic: an
+include appended at the end of `printer.cfg` sits below that header, and klipper
+then treats everything after the header as "modifications", **silently discarding
+every saved value** — probe `z_offset`, profiles, PID tuning.
+
+* Every run that edits `printer.cfg` first writes a timestamped
+  `printer.cfg.maskmesh-bak.*`.
+* The block is idempotent: re-running upgrades files and keeps exactly one
+  managed include.
+* A `maskmesh/mask_mesh_settings.cfg` you have edited is **kept** (a backup is
+  taken; use `--force-config` to replace it). Unedited files are overwritten on
+  upgrade.
+* Rewrites go through a temp copy and `cat >`, so mode and symlinks survive.
+
+## It aborts before writing anything when
+
+* a previous marker block is malformed or duplicated (an unterminated `sed`
+  range would silently delete to EOF — a `BEGIN`/`END` pair is proven first);
+* `printer.cfg` is CRLF (line-based surgery on mixed endings is refused);
+* another `BED_MESH_CALIBRATE` renamer is active in the resolved include tree;
+* a required `bed_mesh` seam signature is missing (checked against your
+  klipper checkout);
+* `[exclude_object]` is absent from the config tree while masking is enabled;
+* you are running as root.
+
+Uninstall removes only the managed block and the installed files, and keeps
+the `.maskmesh-bak.*` backups it made. Klipper startup re-verifies the seams for
+real, so a version drift that appears after install is a startup error, not a
+mysteriously worse mesh.
+
+## Verifying a fresh install
+
+First command after (re)start:
+
+```
+MASKMESH_STATUS
+```
+
+Expect `hooks armed=True ... klipper=<hash> known_good=True ... last calibrate:
+masked=False kept=0/0 — mask_enable is False (stock meshing)` or the
+"never calibrated" shape. After your first real calibrate the same line reports
+`masked=True kept=<n>/<total>` with the margin used. A masked line with an
+unexpected reason suffix (or `masked=False` after a print with objects defined)
+means masking chose a full-grid fallback — the reason tells you which, and
+`grep mask_mesh klippy.log` gives the detail.
+
+## Opting out without uninstalling
+
+Set `mask_enable: False` in `maskmesh/mask_mesh_settings.cfg` and
+`FIRMWARE_RESTART`. With masking disabled the wrapper macro also stops
+injecting `ADAPTIVE=1`, so calibrates run stock full-bed meshing exactly — the
+promise is pinned by a test, not by prose.
+
+## Troubleshooting chain
+
+1. `MASKMESH_STATUS` — hooks armed, version warranty, margin policy and the
+   last derived value, last calibrate `masked/kept/total — reason`.
+2. `grep mask_mesh klippy.log` — fallback reasons plus the file-only
+   `run detail:` line (polygons, bbox, margin, exact probed-cell list).
+3. `BED_MESH_PROFILE LIST` — confirms what bed_mesh actually stored.
+
+### Two traps that are not MaskMesh's fault
+
+Before blaming the mask for a bad first layer, rule these out:
+
+* **A `BED_MESH_PROFILE LOAD=<name>` after the calibrate call.** A stock
+  calibrate saves into `default`, so a later stale `LOAD` is a harmless no-op;
+  an adaptive or masked calibrate saves under an `adaptive-*` name, so the same
+  stale `LOAD` silently replaces the fresh mesh with an old on-disk one and the
+  print runs on garbage Z. Comment the `LOAD` in place.
+* **A crash-restart since the last calibrate.** The autosave block is only
+  written on a clean shutdown, and adaptive profiles never persist at all.
+  Check REST `bed_mesh.profile_name` plus the `#*#` sections of `printer.cfg`
+  before asserting what is on the bed.
