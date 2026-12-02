@@ -335,7 +335,13 @@ class MaskMesh:
             return
         plan = mg.build_fill_plan(base, membership, path, xs, ys)
         if len(plan['path']) == len(base):
-            return  # mask keeps everything: stock path, stock finalize
+            # mask keeps everything: stock path, stock finalize — still
+            # record WHY nothing was masked (fail-loud law: every full-grid
+            # outcome explains itself in MASKMESH_STATUS)
+            self._last_run = {'masked': False, 'kept': len(base),
+                              'total': len(base),
+                              'reason': "mask kept every lattice cell"}
+            return
         # re-issue the probe path through the PUBLIC api. Stock appends
         # the zero reference as the LAST path point in ZrefMode.PROBE
         # (bed_mesh get_std_path:1017) — keep that contract: strip any

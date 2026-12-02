@@ -434,3 +434,8 @@ def test_full_grid_passthrough_when_all_kept():
     pm.probe_helper.points = stock
     mm._apply_mask(pm)
     assert pm.probe_helper.points == stock       # untouched
+    # fail-loud law: EVERY full-grid outcome explains itself in status
+    run = mm._last_run
+    assert run and not run['masked']
+    assert run['kept'] == run['total'] > 0
+    assert run.get('reason')
