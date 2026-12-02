@@ -130,15 +130,21 @@ ck "S11 cfg untouched, no backup" "[[ '$md5a' == \$(md5sum '$R/s11/printer_data/
 # ---- S12: git tree untouched by installer syntax check
 cd "$REPO" && ck "S12 no dirty pyc" "! git status --porcelain | grep -q pycache"
 
-# ---- S13: root guard refuses uid 0 BEFORE any write (id shim, not real sudo)
+# ---- S13: root guard refuses uid 0 BEFORE ANY write (id shim, not real sudo)
+# fresh root so placement is pinned: with the guard, NOTHING may appear
+# (extras files, config/maskmesh dir, backups); a guard moved past the
+# extras-copy would fail this.
 mkdir -p "$R/shim"
 printf '#!/bin/sh\nif [ "$1" = "-u" ]; then echo 0; else /usr/bin/id "$@"; fi\n' > "$R/shim/id"
 chmod +x "$R/shim/id"
-md5b=$(md5sum "$R/s1/printer_data/config/printer.cfg" | cut -d' ' -f1)
-nbak=$(ls "$R/s1/printer_data/config/"*.maskmesh-bak.* 2>/dev/null | wc -l)
-PATH="$R/shim:$PATH" "$REPO/install.sh" --klipper-dir "$R/s1/klipper" --config-dir "$R/s1/printer_data/config" >"$R/s13.log" 2>&1; rc=$?
+mkroot s13
+printf '[printer]\n[bed_mesh]\n[exclude_object]\n' > "$R/s13/printer_data/config/printer.cfg"
+md5c=$(md5sum "$R/s13/printer_data/config/printer.cfg" | cut -d' ' -f1)
+PATH="$R/shim:$PATH" "$REPO/install.sh" --klipper-dir "$R/s13/klipper" --config-dir "$R/s13/printer_data/config" >"$R/s13.log" 2>&1; rc=$?
 ck "S13 refuses uid 0 with guidance" "[[ \$rc -eq 1 ]] && grep -q 'refusing to run as root' '$R/s13.log'"
-ck "S13 cfg+backups untouched by guard run" "[[ '$md5b' == \$(md5sum '$R/s1/printer_data/config/printer.cfg' | cut -d' ' -f1) ]] && [[ \$nbak -eq \$(ls '$R/s1/printer_data/config/'*.maskmesh-bak.* 2>/dev/null | wc -l) ]]"
+ck "S13 cfg untouched" "[[ '$md5c' == \$(md5sum '$R/s13/printer_data/config/printer.cfg' | cut -d' ' -f1) ]]"
+ck "S13 no extras written" "! ls '$R/s13/klipper/klippy/extras/'mask_* >/dev/null 2>&1"
+ck "S13 no config dir, no backups" "! ls '$R/s13/printer_data/config/maskmesh' >/dev/null 2>&1 && ! ls '$R/s13/printer_data/config/'*.maskmesh-bak* >/dev/null 2>&1"
 
 echo "-----"
 echo "PASS=$PASS FAIL=$FAIL"
