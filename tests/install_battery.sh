@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-#!/usr/bin/env bash
 # install.sh scenario battery — synthetic roots only, never real configs
 set -u
+set +e  # scenarios capture expected nonzero rcs; an inherited -e would
+        # abort mid-run (caught: `bash -e` died at S4 before the tail)
 R="${MM_TEST_SCRATCH:-$HOME/.maskmesh-install-test}"
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." >/dev/null 2>&1 && pwd)"
+[ -n "$REPO" ] || { echo "battery: cannot locate repo root" >&2; exit 2; }
 rm -rf "$R"; mkdir -p "$R"
 
 mkroot() {  # $1 = root name
@@ -145,6 +147,14 @@ ck "S13 refuses uid 0 with guidance" "[[ \$rc -eq 1 ]] && grep -q 'refusing to r
 ck "S13 cfg untouched" "[[ '$md5c' == \$(md5sum '$R/s13/printer_data/config/printer.cfg' | cut -d' ' -f1) ]]"
 ck "S13 no extras written" "! ls '$R/s13/klipper/klippy/extras/'mask_* >/dev/null 2>&1"
 ck "S13 no config dir, no backups" "! ls '$R/s13/printer_data/config/maskmesh' >/dev/null 2>&1 && ! ls '$R/s13/printer_data/config/'*.maskmesh-bak* >/dev/null 2>&1"
+
+# ---- S15: macro gates the ADAPTIVE default on mask_mesh.enable —
+# opt-out must restore STOCK meshing, not silently stay adaptive.
+mkroot s15
+printf '[printer]\n[bed_mesh]\n[exclude_object]\n' > "$R/s15/printer_data/config/printer.cfg"
+"$REPO/install.sh" --klipper-dir "$R/s15/klipper" --config-dir "$R/s15/printer_data/config" >"$R/s15.log" 2>&1; rc=$?
+ck "S15 install ok" "[[ $rc -eq 0 ]]"
+ck "S15 ADAPTIVE gated on enable" "grep -Eq 'ADAPTIVE. not in params and printer.mask_mesh.enable' '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
 
 echo "-----"
 echo "PASS=$PASS FAIL=$FAIL"
