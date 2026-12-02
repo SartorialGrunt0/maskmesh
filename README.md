@@ -20,15 +20,20 @@ stock adaptive:   #######      MaskMesh:       ##......#
 
 ## How it works
 
-Two seams in stock `bed_mesh.py` (zero source modifications):
+Verified, wrapped seams in stock `bed_mesh.py` (zero source modifications):
 
-1. **`ProbeManager.generate_points`** — after stock adaptive logic sets
-   up the full lattice, MaskMesh computes per-cell membership
+1. **`ProbePointsHelper.start_probe`** — the real calibrate boundary
+   (`BED_MESH_CALIBRATE` → `update_config` → `generate_points` →
+   `start_probe`): after stock adaptive logic has set up the full
+   lattice, MaskMesh computes per-cell membership
    (point-in-polygon ∪ cells within `mask_margin` of a polygon edge;
    margin defaults to DERIVED = `min(0.5 x adapted spacing, 25mm)`,
    see trade-offs), replans the probe path so kept cells run as
    contiguous row/column runs, and installs the reduced path via the
-   public `update_probe_points` API.
+   public `update_probe_points` API. Diagnostic callers (`bed_mesh`
+   dump paths) pass through `update_config`/`generate_points` but
+   never reach `start_probe`, so they cannot disturb the last-calibrate
+   record; `generate_points` stays wrapped for plan hygiene.
 2. **`probe_helper.finalize_callback`** — after probing, measured
    points are spliced back into the full lattice. Masked cells are
    filled by IDW (1/d) means of the ring/row/column/2D anchors around
@@ -53,9 +58,11 @@ less of the bed.
 
 To diagnose a live install, run `MASKMESH_STATUS`: it reports hook
 arm state, the Klipper-version warranty, the margin setting (its
-derivation policy in auto mode), and the last calibrate's `masked=
-kept/total` — with a `— reason` suffix whenever masking fell back to
-the full grid, so a fallback always explains itself.
+derivation policy in auto mode), and the last calibrate's `masked=<bool> kept=<kept>/<total>` — with a
+`— reason` suffix whenever masking fell back to the full grid, so
+a fallback always explains itself with honest grid numbers. In auto
+margin mode the margin line also reports the value derived on the
+last masked run.
 
 ## Install (real printers)
 
@@ -65,7 +72,9 @@ section (the wrapper macro raises without it), and your slicer must emit
 objects with G-code" print setting (Cura emits them by default). No other
 slicer changes are needed: masking engages on an ordinary adaptive
 `BED_MESH_CALIBRATE`. To opt out without uninstalling, set
-`mask_enable: False` in `maskmesh/mask_mesh_settings.cfg` and reload.
+`mask_enable: False` in `maskmesh/mask_mesh_settings.cfg` and restart
+(FIRMWARE_RESTART). With masking disabled the macro also stops injecting
+`ADAPTIVE=1`, so calibrates run stock full-bed meshing exactly.
 
 ```bash
 ./install.sh                      # install or upgrade
@@ -77,8 +86,9 @@ Run it as the printer's klipper user (`sudo -u klipper ./install.sh`) —
 it needs no sudo and refuses to run as root, because root-owned files in
 the install dirs break klipper's SAVE_CONFIG permissions. If MaskMesh
 was ever installed with sudo on this machine, fix ownership first
-(`sudo chown -R <klipper-user> printer_data/config
-~/klipper/klippy/extras/mask_*`), then the uninstall runs as the
+(`sudo chown -R <klipper-user> <klipper-home>/printer_data/config
+<klipper-home>/klipper/klippy/extras/mask_*` with absolute paths —
+run from any shell), then the uninstall runs as the
 printer user.
 
 Copies the extra into `klippy/extras`, drops the settings config under
