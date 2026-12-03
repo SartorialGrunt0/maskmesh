@@ -6,16 +6,14 @@ Stock `BED_MESH_CALIBRATE ADAPTIVE=1` probes the **bounding box** of your object
 
 ![Same bed, same 7x7 lattice, two ways to pick where to probe](docs/assets/stock-adaptive-vs-maskmesh.svg)
 
-## Versus regular adaptive meshing
+## Stock Adaptive Mesh vs. MaskMesh
 
 | | stock `ADAPTIVE=1` | MaskMesh |
 |---|---|---|
 | where it probes | the objects' union **bounding box** | cells **inside the polygons**, plus a margin |
 | probes on the example layout | 25 | 15 |
-| margin knob | `adaptive_margin`, default 0 | derived: `min(0.5 × probe spacing, 25 mm)` per calibrate |
+| margin | `adaptive_margin`, default 0 | derived: `min(0.5 × probe spacing, 25 mm)` per calibrate |
 | mesh handed downstream | rectangular grid | **the same** grid, with unprobed cells reconstructed from neighbors |
-| setup needed | `[bed_mesh]` + object definitions | the same, plus `[exclude_object]` |
-| on version drift | keeps going | **refuses to start** (re-verifies seams on boot); every fallback provides a reason |
 
 ## Install
 
