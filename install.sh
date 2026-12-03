@@ -171,24 +171,48 @@ if [[ "$ACTION" == uninstall ]]; then
         fi
     fi
     if [[ -e "$CFG" ]]; then
-        # backup OUTSIDE $CFG, and remove only installed files: the old
-        # backup landed inside $CFG and `rm -rf "$CFG"` deleted it the
-        # next line (user tuning lost despite docs promising backups),
-        # and the dir-wipe silently deleted any file the user placed
-        # in maskmesh/ that their printer.cfg includes.
+        # backup OUTSIDE $CFG, remove only installed files, and NEVER
+        # delete tuning we could not copy: the first-round fix backed
+        # up best-effort then rm -f'd regardless, so an unwritable
+        # config dir silently destroyed the user's tuned settings file
+        # (round-2: fail closed — leave the file in place with a WARNING).
         if [[ -f "$CFG/mask_mesh_settings.cfg" ]]; then
-            cp -p "$CFG/mask_mesh_settings.cfg" \
-                "$CONFIG_DIR/maskmesh-settings.cfg.maskmesh-bak.$(date +%Y%m%d-%H%M%S)" \
-                2>/dev/null || true
+            if cmp -s "$CFG/mask_mesh_settings.cfg" "$REPO/cfg/mask_mesh_settings.cfg"; then
+                rm -f "$CFG/mask_mesh_settings.cfg"   # shipped default: nothing to keep
+            elif cp -p "$CFG/mask_mesh_settings.cfg" \
+                     "$CONFIG_DIR/maskmesh-settings.cfg.maskmesh-bak.$(date +%Y%m%d-%H%M%S)" \
+                     2>/dev/null; then
+                rm -f "$CFG/mask_mesh_settings.cfg"
+                echo "note: kept your tuned settings file as" \
+                     "maskmesh-settings.cfg.maskmesh-bak.<timestamp> in $CONFIG_DIR"
+            else
+                echo "WARNING: could not back up mask_mesh_settings.cfg to $CONFIG_DIR —"
+                echo "note: leaving your tuned settings file in place instead of deleting it"
+            fi
         fi
-        rm -f "$CFG/mask_mesh_settings.cfg"
+        # old uninstall backups landed INSIDE $CFG: move them out so the
+        # dir can be removed and 'left in place' never blames files
+        # install itself wrote (round-2 A-F1)
+        for bakf in "$CFG"/maskmesh-settings.cfg.maskmesh-bak.*; do
+            [[ -e "$bakf" ]] || continue
+            mv "$bakf" "$CONFIG_DIR/$(basename "$bakf")" 2>/dev/null || true
+        done
         if rmdir "$CFG" 2>/dev/null; then
             echo "removed $CFG"
         else
-            echo "note: left $CFG in place (files install never wrote)"
+            echo "note: left $CFG in place (uninstall never removes files it did not install)"
         fi
     fi
     rm -f "$B/mask_mesh.py" "$B/mask_geometry.py"
+    # a literal include left dangling by a PARTIAL earlier uninstall never
+    # tripped the include_present note (it resolves via the file, which is
+    # gone) — klipper refuses to start with it; say so (round-2 A-F6).
+    # flat printer.cfg scan only: the nested case was already caught above
+    # while the file existed.
+    if [[ ! -e "$CFG/mask_mesh_settings.cfg" ]] \
+       && grep -qE "$INCLUDE_RE" "$PRINTER_CFG" 2>/dev/null; then
+        echo "note: [include maskmesh/mask_mesh_settings.cfg] is in printer.cfg but the file is gone — klipper refuses to start; remove or comment that line"
+    fi
     echo "uninstalled: installed files removed; printer.cfg was never edited by this script"
     exit 0
 fi
