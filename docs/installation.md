@@ -99,9 +99,14 @@ flat `*.cfg` siblings in the config dir, not nested includes, and not
 header (every such line is reported, not just the first).
 
 Uninstall removes the installed files and keeps the `.maskmesh-bak.*` backups
-it made. It never touches `printer.cfg`; when the include is still in your
-load tree it prints the files that carry it — remove the line yourself, or
-klipper refuses to start once the included file is gone. Klipper startup
+it made (legacy ones left inside `maskmesh/` by older uninstalls are moved
+out to the config root). It never touches `printer.cfg`. A literal
+`[include maskmesh/mask_mesh_settings.cfg]` line is named file by file —
+remove it yourself, or klipper refuses to start once the included file is
+gone. A glob include (`[include maskmesh/*.cfg]`) has no such line, and
+klipper TOLERATES an unmatched glob: after uninstall nothing errors, but
+maskmesh silently never loads — comment or remove the glob that pulls
+`maskmesh/` in if you want it fully out. Klipper startup
 re-verifies the seams for real, so a version drift that appears after install
 is a startup error, not a mysteriously worse mesh.
 
