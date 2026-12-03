@@ -81,6 +81,16 @@ numbers or the reason look wrong, the chain is `MASKMESH_STATUS` →
 `grep mask_mesh klippy.log` (which carries the per-run cell list and polygon
 bbox) → `BED_MESH_PROFILE LIST`.
 
+## Commands
+
+| Command | What it does |
+|---|---|
+| `MASKMESH_STATUS` | the readout above: hook state, the `known_good` warranty line, and the last calibrate's masked/kept/total with any fallback reason |
+| `MASKMESH_SET POLYGONS='[[[x,y],…],…]'` | hand polygons to the next calibrate (one JSON list of rings, ≥3 `[x,y]` points each); consumed once, and live slicer excludes take precedence when present — this is the manual path when your slicer isn't sending them |
+| `BED_MESH_CALIBRATE` | your existing call, now a wrapper: raises if `[exclude_object]` is missing while masking is on, feeds the live exclude polygons into the mask, forwards your params verbatim, and injects `ADAPTIVE=1` only when you didn't pass `ADAPTIVE` and masking is on |
+
+Nothing else is registered: the stock `BED_MESH_CALIBRATE` stays reachable under its rename (`_BED_MESH_CALIBRATE`), and every other command is untouched.
+
 ## Appendix
 
 * **[docs/how-it-works.md](docs/how-it-works.md)** — the wrapped seams, the
