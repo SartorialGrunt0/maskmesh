@@ -131,14 +131,19 @@ include_sources() {
 placement_warn() {
     local f ln sl
     while IFS= read -r f; do
-        ln="$(grep -nE "$INCLUDE_RE" "$f" | head -1 | cut -d: -f1)" || true
-        [[ -z "$ln" ]] && continue
         sl="$(grep -nE "$SAVE_RE" "$f" | head -1 | cut -d: -f1)" || true
-        if [[ -n "$sl" && "$ln" -gt "$sl" ]]; then
-            echo "WARNING: the maskmesh include in ${f#"$CONFIG_DIR"/} sits BELOW the" >&2
-            echo "WARNING: SAVE_CONFIG header — klipper silently discards saved values" >&2
-            echo "WARNING: in that position. Move the include above the header." >&2
-        fi
+        # EVERY include line, not just the first: the likeliest real
+        # offender is a DUPLICATE — the user follows this very warning,
+        # adds the include on top, forgets the below-header copy, and
+        # `head -1` then silences the warning while values still vanish.
+        while IFS= read -r ln; do
+            [[ -z "$ln" ]] && continue
+            if [[ -n "$sl" && "$ln" -gt "$sl" ]]; then
+                echo "WARNING: a maskmesh include line ($ln) in ${f#"$CONFIG_DIR"/} sits BELOW the" >&2
+                echo "WARNING: SAVE_CONFIG header — klipper silently discards saved values" >&2
+                echo "WARNING: in that position. Move or remove that include line." >&2
+            fi
+        done < <(grep -nE "$INCLUDE_RE" "$f" | cut -d: -f1)
     done < <(include_sources)
 }
 
@@ -148,15 +153,40 @@ if [[ "$ACTION" == uninstall ]]; then
     PRINTER_CFG="$CONFIG_DIR/printer.cfg"
     if [[ -f "$PRINTER_CFG" ]] && include_present; then
         echo "note: maskmesh is still included from your config tree:"
-        include_sources | while IFS= read -r f; do
-            echo "  ${f#"$CONFIG_DIR"/}"
-        done
-        echo "note: remove the [include maskmesh/mask_mesh_settings.cfg] line —"
-        echo "note: klipper refuses to start once the included file is gone."
+        srcs="$(include_sources)"
+        if [[ -n "$srcs" ]]; then
+            while IFS= read -r f; do
+                echo "  ${f#"$CONFIG_DIR"/}"
+            done <<< "$srcs"
+            echo "note: remove the [include maskmesh/mask_mesh_settings.cfg] line —"
+            echo "note: klipper refuses to start once the included file is gone."
+        else
+            # a glob include (e.g. [include maskmesh/*.cfg]) RESOLVES to our
+            # file but prints no line matching the settings name — naming a
+            # literal line the user does not have was useless advice
+            echo "  (pulled in by a glob or indirect include, e.g. [include"
+            echo "   maskmesh/*.cfg] — not one literal settings line)"
+            echo "note: klipper refuses to start once the included file is gone —"
+            echo "note: remove or comment the include that pulls maskmesh/ in."
+        fi
     fi
     if [[ -e "$CFG" ]]; then
-        backup_cfg "$CFG/mask_mesh_settings.cfg"
-        rm -rf "$CFG" && echo "removed $CFG"
+        # backup OUTSIDE $CFG, and remove only installed files: the old
+        # backup landed inside $CFG and `rm -rf "$CFG"` deleted it the
+        # next line (user tuning lost despite docs promising backups),
+        # and the dir-wipe silently deleted any file the user placed
+        # in maskmesh/ that their printer.cfg includes.
+        if [[ -f "$CFG/mask_mesh_settings.cfg" ]]; then
+            cp -p "$CFG/mask_mesh_settings.cfg" \
+                "$CONFIG_DIR/maskmesh-settings.cfg.maskmesh-bak.$(date +%Y%m%d-%H%M%S)" \
+                2>/dev/null || true
+        fi
+        rm -f "$CFG/mask_mesh_settings.cfg"
+        if rmdir "$CFG" 2>/dev/null; then
+            echo "removed $CFG"
+        else
+            echo "note: left $CFG in place (files install never wrote)"
+        fi
     fi
     rm -f "$B/mask_mesh.py" "$B/mask_geometry.py"
     echo "uninstalled: installed files removed; printer.cfg was never edited by this script"
