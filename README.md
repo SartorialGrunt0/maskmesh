@@ -63,7 +63,7 @@ Restart Klipper after adding it.
 sudo -u klipper ./install.sh uninstall
 ```
 
-Remove `[include maskmesh/mask_mesh_settings.cfg]` after installing.
+Remove `[include maskmesh/mask_mesh_settings.cfg]` after uninstalling.
 
 ## Is it working?
 
