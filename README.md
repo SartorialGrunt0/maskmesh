@@ -2,19 +2,11 @@
 
 ![CI](https://github.com/SartorialGrunt0/maskmesh/actions/workflows/ci.yml/badge.svg)
 
-Stock `BED_MESH_CALIBRATE ADAPTIVE=1` probes the **bounding box** around your
-objects. On a large bed with a part parked in a corner, most of that calibration
-is spent probing empty bed. MaskMesh instead probes only the lattice cells that
-actually **cover the object silhouettes**, then reconstructs the ordinary
-rectangular mesh so everything downstream — `ZMesh`, probing order, profiles,
-Mainsail maps, `Z_TILT` interaction — sees a completely stock grid.
+Stock `BED_MESH_CALIBRATE ADAPTIVE=1` probes the **bounding box** of your objects. On a large bed with a part in a corner, most of that calibration is wasted on empty space. MaskMesh instead probes only the lattice cells that **cover your object's silhouette**, then reconstructs a standard rectangular mesh. To everything downstream—`ZMesh`, probing order, profiles, Mainsails maps, and `Z_TILT`—the grid appears completely stock.
 
 ![Same bed, same 7x7 lattice, two ways to pick where to probe](docs/assets/stock-adaptive-vs-maskmesh.svg)
 
-No Klipper source file is modified (the seams are wrapped at startup and re-verified
-every boot), and no slicer change is needed beyond the `EXCLUDE_OBJECT_DEFINE`
-lines you already get from "send exclude objects with G-code" (OrcaSlicer) or
-Cura's default.
+MaskMesh requires no modifications to Klipper source files (the seams are wrapped at startup and re-verified on every boot) and no slicer changes beyond the `EXCLUDE_OBJECT_DEFINE` lines you already receive from "send exclude objects with G-code" (OrcaSlicer) or Cura's default.
 
 ## Versus regular adaptive meshing
 
@@ -23,9 +15,9 @@ Cura's default.
 | where it probes | the objects' union **bounding box** | cells **inside the polygons**, plus a margin |
 | probes on the example layout | 25 | 15 |
 | margin knob | `adaptive_margin`, default 0 | derived: `min(0.5 × probe spacing, 25 mm)` per calibrate |
-| mesh handed downstream | rectangular grid | **the same** rectangular grid, the unprobed cells reconstructed from their neighbours |
+|| mesh handed downstream | rectangular grid | **the same** grid, with unprobed cells reconstructed from neighbors |\n
 | setup needed | `[bed_mesh]` + object definitions | the same, plus `[exclude_object]` |
-| on version drift | keeps going | **refuses to start** (seams re-verified); every full-grid fallback states its reason |
+|| on version drift | keeps going | **refuses to start** (re-verifies seams on boot); every fallback provides a reason |\n
 
 The trade is honest: what you gain is time and probe count, what you accept is
 that unprobed cells are *reconstructed, not measured* — so the margin and the
