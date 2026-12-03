@@ -51,10 +51,13 @@ sudo -u klipper ./install.sh      # install or upgrade (as the klipper user, no 
 sudo -u klipper ./install.sh uninstall
 ```
 
-`--klipper-dir DIR --config-dir DIR` for non-default layouts, `--force-config`
-to replace an edited settings file. Uninstall removes only the managed parts.
-To opt out without uninstalling: `mask_enable: False` in
-`maskmesh/mask_mesh_settings.cfg` plus `FIRMWARE_RESTART` — masking off also
+Non-default layouts: `--klipper-dir DIR --config-dir DIR`. If you have edited
+`mask_mesh_settings.cfg`, the installer keeps your version by default;
+`--force-config` replaces it (a backup is taken either way). `uninstall`
+removes only the managed parts.
+
+To opt out without uninstalling: set `mask_enable: False` in
+`maskmesh/mask_mesh_settings.cfg`, then `FIRMWARE_RESTART`. Masking off also
 stops the macro injecting `ADAPTIVE=1`, so you get stock meshing exactly.
 
 Full install contract, uninstall, ownership repair and the troubleshooting chain:
