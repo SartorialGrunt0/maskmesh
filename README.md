@@ -1,64 +1,67 @@
-# MaskMesh — shape-following adaptive bed mesh for Klipper
+<p align="center"><img src="docs/assets/logo.svg" alt="MaskMesh" width="620"/></p>
+
+# MaskMesh — shape-aware adaptive bed mesh for Klipper
 
 ![CI](https://github.com/SartorialGrunt0/maskmesh/actions/workflows/ci.yml/badge.svg)
 
-Stock `BED_MESH_CALIBRATE ADAPTIVE=1` probes the **bounding box** around your
-objects. On a large bed with a part parked in a corner, most of that calibration
-is spent probing empty bed. MaskMesh instead probes only the lattice cells that
-actually **cover the object silhouettes**, then reconstructs the ordinary
-rectangular mesh so everything downstream — `ZMesh`, probing order, profiles,
-Mainsail maps, `Z_TILT` interaction — sees a completely stock grid.
+Stock `BED_MESH_CALIBRATE ADAPTIVE=1` probes the **bounding box** of your objects.
+On a large bed with a part in a corner, most of that calibration is wasted on empty space.
+MaskMesh instead probes only the points **within your object's silhouette**, then reconstructs a standard rectangular mesh.
+
+**[Key Features](#key-features)** • [Stock Adaptive Mesh vs. MaskMesh](#stock-adaptive-mesh-vs-maskmesh) • [Install](#install) • [Is it working?](#is-it-working) • [Commands](#commands) • [Troubleshooting](#troubleshooting) • [Appendix](#appendix)
 
 ![Same bed, same 7x7 lattice, two ways to pick where to probe](docs/assets/stock-adaptive-vs-maskmesh.svg)
 
-No Klipper source file is modified (the seams are wrapped at startup and re-verified
-every boot), and no slicer change is needed beyond the `EXCLUDE_OBJECT_DEFINE`
-lines you already get from "send exclude objects with G-code" (OrcaSlicer) or
-Cura's default.
+## Key Features
 
-## Versus regular adaptive meshing
+* **No wasted probes**
+  - Probes only the points your objects' silhouette actually covers.
+* **No Klipper source changes**
+  - The adaptive seams are wrapped at startup and re-verified on every boot; an untested Klipper revision is flagged (`known_good=False`) rather than silently trusted.
+* **No parameter passing**
+  - The mask shapes come straight from your slicer's `EXCLUDE_OBJECT_DEFINE` lines — nothing to type at calibrate time.
+* **Stock output downstream**
+  - The reconstructed mesh is a normal rectangular grid, so `ZMesh`, probing order, profiles, Mainsail maps, and `Z_TILT` all see exactly what they would with stock adaptive.
+
+## Stock Adaptive Mesh vs. MaskMesh
 
 | | stock `ADAPTIVE=1` | MaskMesh |
 |---|---|---|
-| where it probes | the objects' union **bounding box** | cells **inside the polygons**, plus a margin |
+| where it probes | the objects' **bounding box** | probe points **within the objects' boundaries**, with margin |
 | probes on the example layout | 25 | 15 |
-| margin knob | `adaptive_margin`, default 0 | derived: `min(0.5 × probe spacing, 25 mm)` per calibrate |
-| mesh handed downstream | rectangular grid | **the same** rectangular grid, the unprobed cells reconstructed from their neighbours |
-| setup needed | `[bed_mesh]` + object definitions | the same, plus `[exclude_object]` |
-| on version drift | keeps going | **refuses to start** (seams re-verified); every full-grid fallback states its reason |
-
-The trade is honest: what you gain is time and probe count, what you accept is
-that unprobed cells are *reconstructed, not measured* — so the margin and the
-fill anchors are what keep error bounded for mid-print re-levelling. Savings
-grow with how scattered and small your layout is; read
-[docs/trade-offs.md](docs/trade-offs.md) before trusting a masked mesh over a
-steep unmeasured gradient.
+| margin | `adaptive_margin`, default 0 | derived: `min(0.5 × probe spacing, 25 mm)` per calibrate |
+| mesh handed downstream | rectangular grid | **the same** grid, with unprobed cells reconstructed from neighbors |
 
 ## Install
 
-Prerequisites: an `[exclude_object]` section in your config tree (the wrapper
-macro raises without it), and a slicer that emits `EXCLUDE_OBJECT_DEFINE` lines.
-Nothing else changes: masking engages on an ordinary adaptive calibrate.
+### Prerequisites
+
+Add `[exclude_object]` to your `printer.cfg`, and use a slicer that emits `EXCLUDE_OBJECT_DEFINE` lines (OrcaSlicer: enable "send exclude objects with G-code"; Cura emits them by default).
+
+Note: Delta kinematic 3D printers are not supported.
+
+### Installing
 
 ```bash
 git clone https://github.com/SartorialGrunt0/maskmesh
 cd maskmesh
-sudo -u klipper ./install.sh      # install or upgrade (as the klipper user, no sudo needed for the writes)
+sudo -u klipper ./install.sh      # install or upgrade
+```
+
+- If you are not using the Klipper default file paths, pass `--klipper-dir DIR --config-dir DIR` when calling `install.sh`.
+- To replace an edited `mask_mesh_settings.cfg` with the shipped copy on install, pass `--force-config`.
+
+### Uninstalling
+
+```bash
 sudo -u klipper ./install.sh uninstall
 ```
 
-`--klipper-dir DIR --config-dir DIR` for non-default layouts, `--force-config`
-to replace an edited settings file. Uninstall removes only the managed parts.
-To opt out without uninstalling: `mask_enable: False` in
-`maskmesh/mask_mesh_settings.cfg` plus `FIRMWARE_RESTART` — masking off also
-stops the macro injecting `ADAPTIVE=1`, so you get stock meshing exactly.
-
-Full install contract, uninstall, ownership repair and the troubleshooting chain:
-[docs/installation.md](docs/installation.md). Settings, commands and the complete
-list of calibrates that deliberately do **not** get masked:
-[docs/configuration.md](docs/configuration.md).
+Removes only the managed parts.
 
 ## Is it working?
+
+Run `MASKMESH_STATUS` after a calibrate:
 
 ```
 mask_mesh: hooks armed=True enable=True margin=auto (factor 0.50 cap 25.0, derived 19.17 on last masked run)
@@ -66,44 +69,37 @@ klipper=fe4eb8659a known_good=True
 last calibrate: masked=True kept=8/49
 ```
 
-`masked=True kept=8/49` says the mask engaged and how much of the grid was
-actually measured (that layout is the virtual-printer rig: 8 probed, 41
-reconstructed at the derived 19.17 mm margin). A `— <reason>` suffix on that
-last line says exactly why a calibrate fell back to the full grid. If the
-numbers or the reason look wrong, the chain is `MASKMESH_STATUS` →
-`grep mask_mesh klippy.log` (which carries the per-run cell list and polygon
-bbox) → `BED_MESH_PROFILE LIST`.
+`kept=8/49` is how many cells were actually probed; the rest were reconstructed at the derived margin. A `— <reason>` suffix on that last line says why a calibrate reverted to the full grid.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `MASKMESH_STATUS` | Shows whether masking is on, which Klipper version is covered, and what the last calibrate actually did |
+| `MASKMESH_SET POLYGONS=...` | Tells the next calibrate which shapes to mask if your slicer doesn't define them |
+| `BED_MESH_CALIBRATE` | Runs adaptively unless you call it with `ADAPTIVE=0` |
+
+## Troubleshooting
+
+* **The mask is on, but the calibrate ran the full grid.**
+  Read the `— <reason>` suffix on the `last calibrate` line in `MASKMESH_STATUS`: e.g. `no object polygons available` (your slicer didn't emit `EXCLUDE_OBJECT_DEFINE` lines), or `calibrate ran non-adaptive (no ADAPTIVE=1)`.
+* **Klipper config errors on startup.**
+  Usually a seam mismatch, or a second plugin that renames `BED_MESH_CALIBRATE` (KAMP's `Adaptive_Meshing` does too; one rename per command is allowed, so uninstall KAMP first — the installer detects it in your include tree).
+* **Status shows `known_good=False`.**
+  That Klipper revision isn't in the pinned test set. The mask still runs, but a warranty line is logged and the coverage claim doesn't apply.
 
 ## Appendix
 
-* **[docs/how-it-works.md](docs/how-it-works.md)** — the wrapped seams, the
-  calibrate step-by-step, membership and margin rules, the zero-reference
-  contract, the splice, and how the Klipper v0.13 probe-result drift is handled.
-* **[docs/installation.md](docs/installation.md)** — prerequisites, installer
-  contract, abort conditions, uninstall, upgrade, ownership repair.
-* **[docs/configuration.md](docs/configuration.md)** — every `[mask_mesh]` key,
-  `MASKMESH_SET` / `MASKMESH_STATUS` semantics, status-template fields, fallback
-  reason catalogue.
-* **[docs/trade-offs.md](docs/trade-offs.md)** — what the mask does *not* promise
-  (silhouette = max XY projection, not plastic contact), fill-quality limits,
-  round beds, method exclusions.
-* **[docs/development.md](docs/development.md)** — repo layout, the test
-  inventory and how the klippy-layer pins must mirror real seam shapes, the
-  virtual-printer rig, corpus sweeps, and how to regenerate the figure above.
+* **[docs/how-it-works.md](docs/how-it-works.md)** — The core mechanics: wrapped seams, calibration steps, margin rules, and Klipper v0.13 probe-drift handling.
+* **[docs/installation.md](docs/installation.md)** — Detailed setup: installation contract, abort conditions, upgrade paths, and ownership repair.
+* **[docs/configuration.md](docs/configuration.md)** — The full `[mask_mesh]` registry, command semantics, and the fallback reason catalogue.
+* **[docs/trade-offs.md](docs/trade-offs.md)** — Limitations: what the mask doesn't promise (silhouette vs. contact), fill-quality limits, and method exclusions.
+* **[docs/development.md](docs/development.md)** — Repo layout, test inventory, and how to reproduce the comparison figures.
 
 Support notes:
 
-* **Klipper versions.** All seams are re-verified at startup; tested revisions
-  are pinned in `KNOWN_GOOD` (`fe4eb865`, `29d4ec2`) and an untested revision
-  logs a warranty line and reports `known_good=False` in `MASKMESH_STATUS`
-  rather than failing.
-* **Conflicts.** KAMP's `Adaptive_Meshing` renames `BED_MESH_CALIBRATE` too;
-  one rename per command is allowed, so uninstall it first (the installer
-  detects it in your include tree).
-* **Figure provenance.** The comparison image is generated by
-  `scripts/make_readme_figure.py` from `mask_geometry` with the shipped defaults,
-  so its probe counts are computed rather than drawn.
-* **Upstream path.** Next step is an A/B on a real machine against stock
-  adaptive, then proposing an `adaptive_mode: mask` option to Klipper's
-  `bed_mesh`.
+* **Klipper versions.** All seams are re-verified at startup; tested revisions are pinned in `KNOWN_GOOD` (`fe4eb865`, `29d4ec2`) and an untested revision logs a warranty line and reports `known_good=False` in `MASKMESH_STATUS` rather than failing.
+* **Conflicts.** KAMP's `Adaptive_Meshing` renames `BED_MESH_CALIBRATE` too; one rename per command is allowed, so uninstall it first (the installer detects it in your include tree).
+* **Figure provenance.** The comparison image is generated by `scripts/make_readme_figure.py` from `mask_geometry` with the shipped defaults, so its probe counts are computed rather than drawn.
+* **Upstream path.** Next step is an A/B on a real machine against stock adaptive, then proposing an `adaptive_mode: mask` option to Klipper's `bed_mesh`.
 * **License.** MIT.
