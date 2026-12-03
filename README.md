@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/assets/logo.svg" alt="MaskMesh" width="620"/></p>
+
 # MaskMesh — shape-aware adaptive bed mesh for Klipper
 
 ![CI](https://github.com/SartorialGrunt0/maskmesh/actions/workflows/ci.yml/badge.svg)
