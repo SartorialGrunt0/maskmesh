@@ -4,9 +4,9 @@
 
 ![CI](https://github.com/SartorialGrunt0/maskmesh/actions/workflows/ci.yml/badge.svg)
 
-Stock `BED_MESH_CALIBRATE ADAPTIVE=1` probes the **bounding box** of your objects. 
-On a large bed with a part in a corner, most of that calibration is wasted on empty space. 
-MaskMesh instead probes only the points **within your object's silhouette**, then reconstructs a standard square mesh.
+Stock `BED_MESH_CALIBRATE ADAPTIVE=1` probes the **bounding box** of your objects.
+On a large bed with a part in a corner, most of that calibration is wasted on empty space.
+MaskMesh instead probes only the points **within your object's silhouette**, then reconstructs a standard rectangular mesh.
 
 **[Key Features](#key-features)** • [Stock Adaptive Mesh vs. MaskMesh](#stock-adaptive-mesh-vs-maskmesh) • [Install](#install) • [Is it working?](#is-it-working) • [Commands](#commands) • [Troubleshooting](#troubleshooting) • [Appendix](#appendix)
 
