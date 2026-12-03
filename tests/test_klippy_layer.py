@@ -137,10 +137,11 @@ def _serpentine(base, xs, ys):
 
 
 class FakeBedMesh:
-    def __init__(self, pm, adaptive_ok=True):
+    def __init__(self, pm, adaptive_ok=True, printer=None):
         self.probe_mgr = pm
         self.bmc = self
         self._adaptive_ok = adaptive_ok
+        self._printer = printer      # wired by make(); stock-shape gate
         self.finalized = []          # what the (shimmed) callback received
         self.last_offsets = None
 
@@ -148,6 +149,18 @@ class FakeBedMesh:
         return None
 
     def set_adaptive_mesh(self, gcmd):
+        # mirror stock bed_mesh.py:453-462 (fe4eb865): ADAPTIVE required,
+        # then [exclude_object] present, then objects non-empty. The gate
+        # mask_mesh trusts for "adaptive was asked AND stock agreed" —
+        # a fake that ignores gcmd cannot pin the opt-in law.
+        if not gcmd.get_int('ADAPTIVE', 0):
+            return False
+        exc = (self._printer.lookup_object('exclude_object', None)
+               if self._printer else None)
+        if exc is None:
+            return False
+        if not exc.get_status().get('objects', []):
+            return False
         return self._adaptive_ok
 
     def probe_finalize(self, positions):
@@ -198,6 +211,7 @@ def make(enabled=True, zref_mode=ZREF_DISABLED, zero_ref_pos=None,
     cls = FakeBedMeshV13 if v13 else FakeBedMesh
     bmc = cls(pm, adaptive_ok=adaptive_ok)
     printer = FakePrinter(bed_mesh=FakeWrap(bmc), exclude=exclude)
+    bmc._printer = printer   # stock-shape fakes see the printer too
     # klippy reality: ProbePointsHelper stores the BOUND finalize cb
     pm.probe_helper.finalize_callback = bmc.probe_finalize  # pyright: ignore[reportAttributeAccessIssue]
     opts = dict(options or {})
@@ -575,10 +589,111 @@ def test_empty_live_objects_fall_back_to_set():
     assert mm._last_run['masked'] is True
 
 
-def test_enable_false_guard_explains_itself():
+def test_disabled_config_explains_itself_in_status():
+    # production CANNOT reach _apply_mask when disabled (start_probe is
+    # never wrapped), so the documented reason must come from the
+    # reachable surfaces: get_status and MASKMESH_STATUS.
     mm, pm, bmc = make(enabled=False)
-    mm._adaptive = True
+    st = mm.get_status(0.0)
+    assert st['masked'] is False
+    assert st['reason'] == 'mask_enable is False (stock meshing)'
+    g = FakeGcmd()
+    mm.cmd_MASKMESH_STATUS(g)
+    text = "".join(g.get('_responses') or [])
+    assert "\u2014 mask_enable is False (stock meshing)" in text
+
+
+def test_disabled_never_wraps_start_probe():
+    # why the OLD test shape was fiction: disabling installs NO masking
+    # hook at all; a direct _apply_mask call tested an unreachable path.
+    mm, pm, bmc = make(enabled=False)
+    assert 'start_probe' not in pm.__dict__
+    assert mm._last_run is None
+
+
+# ---------------------------------------------------------------------
+# the ADAPTIVE gate, behaviorally (PR #5 headline claim)
+
+def test_adaptive_gate_bare_calibrate_stays_stock():
+    # battery S15 can only grep ONE spelling of the old injection; this
+    # pins the PROPERTY: stock's verdict drives masking, and a bare
+    # calibrate leaves the full grid untouched with a truthful reason
+    # and an honest kept count (kept = cells ACTUALLY probed).
+    mm, pm, bmc = make()
+    stock = _serpentine(pm.base, XS, YS)
+    pm.probe_helper.points = stock
+    bmc.update_config(FakeGcmd(METHOD='automatic'))
+    bmc.set_adaptive_mesh(FakeGcmd())          # bare: stock says no
+    assert mm._adaptive is False
+    assert mm._adaptive_requested is False
+    pm.start_probe(FakeGcmd())
+    assert pm.probe_helper.points == stock     # untouched
+    run = mm._last_run
+    assert run['masked'] is False
+    assert 'non-adaptive' in run['reason']
+    assert run['kept'] == run['total'] == len(pm.base)
+
+
+def test_adaptive_gate_masks_when_requested():
+    poly = json.loads(SQUARE)[0]
+    exc = FakeExclude([{"name": "A", "polygon": poly}])
+    mm, pm, bmc = make(exclude=exc)
+    stock = _serpentine(pm.base, XS, YS)
+    pm.probe_helper.points = stock
+    bmc.update_config(FakeGcmd(METHOD='automatic'))
+    bmc.set_adaptive_mesh(FakeGcmd(ADAPTIVE=1))
+    assert mm._adaptive is True
+    pm.start_probe(FakeGcmd())
+    assert mm._last_run['masked'] is True
+    assert len(pm.probe_helper.points) < len(pm.base)
+
+
+def test_adaptive_requested_but_stock_declined():
+    # ADAPTIVE=1 passed, [exclude_object] present, ZERO objects yet
+    # (stock bed_mesh.py:460-462 declines): the reason must NOT tell
+    # the user to pass ADAPTIVE=1 they already passed.
+    exc = FakeExclude([])
+    mm, pm, bmc = make(exclude=exc)
+    bmc.update_config(FakeGcmd(METHOD='automatic'))
+    bmc.set_adaptive_mesh(FakeGcmd(ADAPTIVE=1))
+    assert mm._adaptive is False
+    assert mm._adaptive_requested is True
+    pm.start_probe(FakeGcmd())
+    run = mm._last_run
+    assert run['masked'] is False
+    assert run['reason'] == ('ADAPTIVE requested but stock declined '
+                             'adaptive meshing')
+    assert run['kept'] == len(pm.base)
+
+
+# ---------------------------------------------------------------------
+# verbose console echo law: masking diagnostics reach the CALIBRATE gcmd
+
+def test_verbose_echo_reaches_calibrate_gcmd():
+    # update_config's gcmd is cleared by its finally long before
+    # start_probe runs, so 'masked calibrate: ...' reached only
+    # klippy.log despite the shipped cfg promising console echo.
+    mm, pm, bmc = make()
     mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
-    mm._apply_mask(pm)
-    assert mm._last_run['reason'].startswith('mask_enable')
-    assert mm._last_run['total'] == len(pm.base)
+    mm._adaptive = True
+    cal = FakeGcmd()
+    pm.start_probe(cal)
+    resp = "".join(cal.get('_responses') or [])
+    assert "masked calibrate:" in resp
+    assert mm._gcmd is None                  # restored after the phase
+
+
+# ---------------------------------------------------------------------
+# seam preflight covers the round-bed POLICY
+
+def test_seam_preflight_requires_is_round():
+    pm = FakeProbeManager(XS, YS)
+    del pm.is_round
+    bmc = FakeBedMesh(pm)
+    printer = FakePrinter(bed_mesh=FakeWrap(bmc))
+    # wire finalize like make() does: otherwise the FINALIZE-registrant
+    # seam check raises FIRST and the test passes for the wrong reason
+    pm.probe_helper.finalize_callback = bmc.probe_finalize
+    mm = mm_mod.MaskMesh(FakeConfig(printer, {'mask_enable': True}))
+    with pytest.raises(_Err):
+        mm._handle_connect()
