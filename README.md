@@ -85,11 +85,11 @@ bbox) → `BED_MESH_PROFILE LIST`.
 
 | Command | What it does |
 |---|---|
-| `MASKMESH_STATUS` | the readout above: hook state, the `known_good` warranty line, and the last calibrate's masked/kept/total with any fallback reason |
-| `MASKMESH_SET POLYGONS='[[[x,y],…],…]'` | hand polygons to the next calibrate (one JSON list of rings, ≥3 `[x,y]` points each); consumed once, and live slicer excludes take precedence when present — this is the manual path when your slicer isn't sending them |
-| `BED_MESH_CALIBRATE` | your existing call, now a wrapper: raises if `[exclude_object]` is missing while masking is on, feeds the live exclude polygons into the mask, forwards your params verbatim, and injects `ADAPTIVE=1` only when you didn't pass `ADAPTIVE` and masking is on |
+| `MASKMESH_STATUS` | Shows whether masking is on, which Klipper version is covered, and what the last calibrate actually did |
+| `MASKMESH_SET POLYGONS=...` | Tells the next calibrate which shapes to mask — for when your slicer doesn't send them itself |
+| `BED_MESH_CALIBRATE` | Still your normal call: it picks up the object shapes from your slicer automatically and runs adaptively unless you say otherwise |
 
-Nothing else is registered: the stock `BED_MESH_CALIBRATE` stays reachable under its rename (`_BED_MESH_CALIBRATE`), and every other command is untouched.
+Nothing else changes: the stock calibrate stays available under its renamed name (`_BED_MESH_CALIBRATE`), and no other command is touched.
 
 ## Appendix
 
