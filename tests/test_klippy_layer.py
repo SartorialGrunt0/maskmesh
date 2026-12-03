@@ -561,8 +561,11 @@ def test_lt3_kept_records_kept_not_zero():
     run = mm._last_run
     assert run['masked'] is False
     assert run['total'] == len(pm.base)
-    # the reason's own count must agree with the kept field
-    assert run['kept'] == int(run['reason'].split()[1]) < 3
+    # kept counts PROBES (every cell); the SELECTED count lives in the
+    # reason text only (round-2: kept=1 vs 'full grid probed' contradicted
+    # the universal kept=actually-probed law)
+    assert run['kept'] == run['total']
+    assert run['reason'].startswith("mask selected 1 cells (<3)")
 
 
 def test_mismatch_kept_counts_real_probes():
@@ -579,7 +582,12 @@ def test_mismatch_kept_counts_real_probes():
     assert mm._last_run['kept'] == len(full)
 
 
-def test_empty_live_objects_fall_back_to_set():
+def test_polygons_source_order_is_a_unit_pin_not_a_flow():
+    # SELECTION-ORDER unit pin ONLY: _adaptive True + empty live list is
+    # UNREACHABLE via any calibrate on stock (set_adaptive_mesh needs a
+    # non-empty live list, bed_mesh.py:453-462), so MASKMESH_SET polygons
+    # never actually drive masking on stock — configuration.md/README say
+    # exactly this (round-2 R2-F2: the old name sold this as a flow).
     exc = FakeExclude([])   # [exclude_object] present, no objects yet
     mm, pm, bmc = make(exclude=exc)
     mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
@@ -664,6 +672,42 @@ def test_adaptive_requested_but_stock_declined():
     assert run['reason'] == ('ADAPTIVE requested but stock declined '
                              'adaptive meshing')
     assert run['kept'] == len(pm.base)
+
+
+def test_stale_adaptive_request_resets_on_bare_calibrate():
+    # round-2 F4: the wrapper assigns _adaptive_requested UNCONDITIONALLY
+    # (stock update_config calls set_adaptive_mesh every calibrate) — a
+    # mutant recording only when 'ADAPTIVE' in gcmd kept the whole suite
+    # GREEN while a declined ADAPTIVE=1 leaked into the NEXT bare
+    # calibrate's reason. Two-calibrate pin makes the reset load-bearing.
+    exc = FakeExclude([])
+    mm, pm, bmc = make(exclude=exc)
+    bmc.update_config(FakeGcmd(METHOD='automatic'))
+    bmc.set_adaptive_mesh(FakeGcmd(ADAPTIVE=1))    # stock declines: 0 objects
+    pm.start_probe(FakeGcmd())
+    assert mm._last_run['reason'].startswith("ADAPTIVE requested but stock declined")
+    bmc.update_config(FakeGcmd(METHOD='automatic'))
+    bmc.set_adaptive_mesh(FakeGcmd())              # next calibrate: bare
+    pm.start_probe(FakeGcmd())
+    assert mm._adaptive_requested is False
+    assert mm._last_run['reason'].startswith("calibrate ran non-adaptive")
+
+
+def test_full_grid_fallback_reason_reaches_log_and_verbose_echo(caplog):
+    # round-2 F3: the early-return fallback was silent on BOTH surfaces
+    # while installation.md promises 'grep mask_mesh klippy.log gives the
+    # detail'; _disable logged via _respond — mirror it. verbose defaults
+    # True (configuration.md:16), so the echo reaches the calibrate gcmd.
+    import logging
+    mm, pm, bmc = make()
+    with caplog.at_level(logging.INFO):
+        pm.start_probe(FakeGcmd())                # bare -> early-return path
+    assert any("mask_mesh: calibrate ran non-adaptive" in r.getMessage()
+               for r in caplog.records)
+    cal = FakeGcmd()
+    pm.start_probe(cal)
+    resp = "".join(cal.get('_responses') or [])
+    assert "calibrate ran non-adaptive" in resp
 
 
 # ---------------------------------------------------------------------

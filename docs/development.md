@@ -19,8 +19,8 @@
 ## Portable gates (what CI runs)
 
 ```bash
-python -m pytest tests/ -q        # 83: geometry + klippy-layer + macro-render pins
-bash tests/install_battery.sh     # 62 checks, PASS=62 FAIL=0
+python -m pytest tests/ -q        # 85: geometry + klippy-layer + macro-render pins
+bash tests/install_battery.sh     # 69 checks, PASS=69 FAIL=0
 ```
 
 CI (`.github/workflows/ci.yml`) runs both on every push and PR; it installs
@@ -48,9 +48,11 @@ call site. An object-form fake stayed green while real printers crashed twice
 
 `mask_mesh.py` uses `from . import mask_geometry`; tests import it standalone
 — keep the `try/except ImportError` shim or the klippy-layer file cannot be
-collected. A fake printer also needs `get_reactor()` + `assert_no_pause()`
-(for `gcode_macro.GetStatusWrapper`) and real `generate_points` /
-`probe_finalize` attributes, or the seam preflight raises.
+collected. A fake printer needs real `generate_points` /
+`probe_finalize` attributes, or the seam preflight raises — no
+reactor/GetStatusWrapper scaffolding is needed (the seam preflight never
+renders a macro; the old `get_reactor()`/`assert_no_pause()` claim here
+was stale, dropped on the round-2 audit).
 
 ## Virtual-printer rig (author's harness, not required for users)
 

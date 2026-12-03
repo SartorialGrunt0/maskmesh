@@ -359,11 +359,9 @@ class MaskMesh:
             # round-2 F3: this path was fully silent while installation.md
             # promises 'grep mask_mesh klippy.log gives the detail' —
             # _disable's reasons reach the log via _respond, mirror that:
-            # always log; console echo only under verbose (start_probe_wrapper
-            # has bound _gcmd by now, so the echo has a home)
-            logging.info("mask_mesh: " + reason)
-            if self.verbose:
-                self._respond(reason)
+            # _respond logs unconditionally and echoes under verbose (start_probe
+            # wrapper has bound _gcmd by now, so the echo has a home)
+            self._respond(reason)
             return
         if self._scan_method:
             self._disable("rapid_scan method active", total=len(base))

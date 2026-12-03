@@ -49,7 +49,7 @@ ck "S3 install ok" "[[ $rc -eq 0 ]]"
 ck "S3 uninstall ok" "[[ $rc -eq 0 ]]"
 md5b=$(md5sum "$R/s3/printer_data/config/printer.cfg" | cut -d' ' -f1)
 ck "S3 byte-identical uninstall" "[[ '$md5a' == '$md5b' ]]"
-ck "S3 extras removed" "[[ ! -f '$R/s3/klipper/klippy/extras/mask_mesh.py' ]]"
+ck "S3 both extras removed" "[[ ! -f '$R/s3/klipper/klippy/extras/mask_mesh.py' && ! -f '$R/s3/klipper/klippy/extras/mask_geometry.py' ]]"
 ck "S3 mode preserved" "[[ \$(stat -c %a '$R/s3/printer_data/config/printer.cfg') == 644 ]]"
 ck "S3 no include note when include absent" "! grep -q 'still included' '$R/s3.log'"
 
@@ -186,12 +186,18 @@ ck "S16 glob include accepted at install" "[[ $rc -eq 0 ]] && grep -q 'already p
 printf 'mask_margin: 7.0\n' >> "$R/s16/printer_data/config/maskmesh/mask_mesh_settings.cfg"
 echo 'echo not-installed' > "$R/s16/printer_data/config/maskmesh/my_custom.cfg"
 md5a=$(md5sum "$R/s16/printer_data/config/printer.cfg" | cut -d' ' -f1)
+# old uninstalls left backups INSIDE $CFG: plant one, pin it moves out
+# (round-2 A-F1: otherwise 'left in place (files install never wrote)'
+# blames files install itself wrote and the dir lingers forever)
+cp "$R/s16/printer_data/config/maskmesh/mask_mesh_settings.cfg" \
+   "$R/s16/printer_data/config/maskmesh/maskmesh-settings.cfg.maskmesh-bak.20200101-000000"
 "$REPO/install.sh" uninstall --klipper-dir "$R/s16/klipper" --config-dir "$R/s16/printer_data/config" >"$R/s16-un.log" 2>&1; rc=$?
 ck "S16 uninstall ok" "[[ $rc -eq 0 ]]"
 ck "S16 settings backup survives outside the removed dir" "grep -q 'mask_margin: 7.0' '$R/s16/printer_data/config/'maskmesh-settings.cfg.maskmesh-bak.*"
 ck "S16 settings file itself removed" "[[ ! -f '$R/s16/printer_data/config/maskmesh/mask_mesh_settings.cfg' ]]"
 ck "S16 user file in maskmesh/ preserved" "[[ -f '$R/s16/printer_data/config/maskmesh/my_custom.cfg' ]]"
 ck "S16 says it left the dir" "grep -q 'left .* in place' '$R/s16-un.log'"
+ck "S16 old in-dir backup moved out to config root" "[[ -f '$R/s16/printer_data/config/maskmesh-settings.cfg.maskmesh-bak.20200101-000000' ]]"
 ck "S16 glob include note renders" "grep -q 'glob or indirect' '$R/s16-un.log'"
 ck "S16 cfg untouched" "[[ '$md5a' == \$(md5sum '$R/s16/printer_data/config/printer.cfg' | cut -d' ' -f1) ]]"
 
@@ -204,7 +210,24 @@ ck "S15 install ok" "[[ $rc -eq 0 ]]"
 ck "S15 no ADAPTIVE injection" "! grep -q \"'ADAPTIVE' not in params\" '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
 ck "S15 raise gated on ADAPTIVE" "grep -qF \"'ADAPTIVE' in params and params['ADAPTIVE']|int != 0\" '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
 ck "S15 still captures polygons" "grep -q 'MASKMESH_SET POLYGONS' '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
+ck "S15 forward line exists" "grep -q '^[[:space:]]*_BED_MESH_CALIBRATE' '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
 ck "S15 forward line injects nothing" "! grep '^[[:space:]]*_BED_MESH_CALIBRATE' '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg' | grep -q ADAPTIVE"
+
+# ---- S17: backup fail-closed: an unwritable config dir must NOT cost the
+# user their tuned settings (round-2 A-F2: cp || true then rm -f lost
+# them silently). chmod restored at scenario end so reruns stay clean.
+mkroot s17
+printf '[printer]\n[bed_mesh]\n[exclude_object]\n' > "$R/s17/printer_data/config/printer.cfg"
+"$REPO/install.sh" --klipper-dir "$R/s17/klipper" --config-dir "$R/s17/printer_data/config" >"$R/s17.log" 2>&1; rc=$?
+ck "S17 install ok" "[[ $rc -eq 0 ]]"
+printf 'mask_margin: 7.0\n' >> "$R/s17/printer_data/config/maskmesh/mask_mesh_settings.cfg"
+chmod 555 "$R/s17/printer_data/config"
+"$REPO/install.sh" uninstall --klipper-dir "$R/s17/klipper" --config-dir "$R/s17/printer_data/config" >"$R/s17-un.log" 2>&1; rc=$?
+chmod 755 "$R/s17/printer_data/config"
+ck "S17 uninstall exits 0 despite read-only dir" "[[ $rc -eq 0 ]]"
+ck "S17 warns backup failed" "grep -q 'could not back up' '$R/s17-un.log'"
+ck "S17 tuned settings file kept (fail closed)" "grep -q 'mask_margin: 7.0' '$R/s17/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
+ck "S17 extras still removed" "[[ ! -f '$R/s17/klipper/klippy/extras/mask_mesh.py' ]] && [[ ! -f '$R/s17/klipper/klippy/extras/mask_geometry.py' ]]"
 
 echo "-----"
 echo "PASS=$PASS FAIL=$FAIL"

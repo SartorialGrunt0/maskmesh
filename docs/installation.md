@@ -115,8 +115,9 @@ MASKMESH_STATUS
 
 Expect `hooks armed=True ... klipper=<hash> known_good=True ... last calibrate:
 masked=False kept=0/0` with no reason suffix (nothing has calibrated yet);
-after a calibrate with `mask_enable: False` set, the same line ends
-`— mask_enable is False (stock meshing)`. After your first real calibrate the
+after setting `mask_enable: False` and restarting (no calibrate needed — the
+reason derives immediately) the same line ends `— mask_enable is False
+(stock meshing)`. After your first real calibrate the
 same line reports `masked=True kept=<n>/<total>` with the margin used. A masked line with an
 unexpected reason suffix (or `masked=False` after a print with objects defined)
 means masking chose a full-grid fallback — the reason tells you which, and

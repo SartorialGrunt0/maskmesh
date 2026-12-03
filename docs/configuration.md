@@ -40,12 +40,22 @@ full grid, and `kept/total` are the real grid numbers of that calibrate.
 
 ### `MASKMESH_SET`
 
-Manually feed polygons, bypassing `[exclude_object]` — one JSON list of
-rings, each ring at least three `[x, y]` points:
+Manually feed polygons — one JSON list of rings, each ring at least
+three `[x, y]` points. **Read the caveat before reaching for this
+command: on stock bed_mesh it cannot drive masking.** Masking follows
+stock's adaptive verdict, and stock's `set_adaptive_mesh` requires at
+least one live `[exclude_object]` object (bed_mesh.py:453-462); hand-set
+polygons are consulted exactly when the live list is empty — the same
+condition under which stock declines. The two inputs are mutually
+exclusive: with live objects you mask from the live polygons; hand-set
+polygons never reach the mask. Use `MASKMESH_SET` to inspect what the
+mask WOULD select, for debugging, or on non-stock bed_mesh forks. For a
+real masked calibrate use the production macro path (`EXCLUDE_OBJECT_DEFINE
+...` + `BED_MESH_CALIBRATE ADAPTIVE=1`).
 
 ```
 MASKMESH_SET POLYGONS='[[[10.0,10.0],[40.0,10.0],[40.0,40.0]]]'
-_BED_MESH_CALIBRATE ADAPTIVE=1
+_BED_MESH_CALIBRATE ADAPTIVE=1   # full-grid fallback with reason 'ADAPTIVE requested but stock declined adaptive meshing'
 ```
 
 Semantics worth knowing:
@@ -57,8 +67,11 @@ Semantics worth knowing:
   not by hand-setting, unless you know why — and if you do hand-set, call
   the renamed `_BED_MESH_CALIBRATE` directly, or the wrapper's capture
   line will replace your polygons first.
-* Live `[exclude_object]` objects take precedence; an *empty* live list falls
-  back to explicit `MASKMESH_SET` polygons rather than shadowing them.
+* Selection order in `_apply_mask`: live `exclude_object` polygons win;
+  an explicit `MASKMESH_SET` list is consulted only when the live list is
+  empty — and since stock's adaptive verdict needs a non-empty live list,
+  on stock that consultation never fires (unit-pinned in
+  `tests/test_klippy_layer.py` as a selection-order note, not a flow).
 * When both masking input sources are absent, the calibrate records
   `no object polygons available`.
 
@@ -81,7 +94,7 @@ Each records its reason, so `MASKMESH_STATUS` always explains itself:
 |---|---|
 | `mask_enable: False` | `mask_enable is False (stock meshing)` |
 | no `ADAPTIVE=1`, masking on | `calibrate ran non-adaptive (pass ADAPTIVE=1 to mask)` |
-| `ADAPTIVE=1` given but stock declined adaptive (no `[exclude_object]` objects yet) | `ADAPTIVE requested but stock declined adaptive meshing` |
+| `ADAPTIVE=1` given but stock declined adaptive (no `[exclude_object]` section, or no objects defined yet) | `ADAPTIVE requested but stock declined adaptive meshing` |
 | no polygons anywhere | `no object polygons available` |
 | `METHOD=rapid_scan` | `rapid_scan method active` |
 | `METHOD=manual` | `manual probe method` |

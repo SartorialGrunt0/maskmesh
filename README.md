@@ -82,7 +82,7 @@ last calibrate: masked=True kept=8/49
 | Command | What it does |
 |---|---|
 | `MASKMESH_STATUS` | Shows whether masking is on, which Klipper version is covered, and what the last calibrate actually did |
-| `MASKMESH_SET POLYGONS=...` | Sets shapes manually — seen by the next calibrate only through the renamed command `_BED_MESH_CALIBRATE ADAPTIVE=1` (the `BED_MESH_CALIBRATE` macro re-captures polygons on every call) |
+| `MASKMESH_SET POLYGONS=...` | Sets shapes manually — inspection/debug only: on stock bed_mesh masking always follows the live `[exclude_object]` verdict, so hand-set polygons never drive it alone (see configuration.md) |
 | `BED_MESH_CALIBRATE ADAPTIVE=1` | Calls the MaskMesh adaptive mesh. A bare `BED_MESH_CALIBRATE` stays stock full-bed meshing |
 
 ## Troubleshooting
