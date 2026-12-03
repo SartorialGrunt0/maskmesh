@@ -36,9 +36,13 @@ steep unmeasured gradient.
 
 ## Install
 
-Prerequisites: an `[exclude_object]` section in your config tree (the wrapper
-macro raises without it), and a slicer that emits `EXCLUDE_OBJECT_DEFINE` lines.
+### Prerequisites
+
+An `[exclude_object]` section in your config tree (the wrapper macro raises
+without it), and a slicer that emits `EXCLUDE_OBJECT_DEFINE` lines.
 Nothing else changes: masking engages on an ordinary adaptive calibrate.
+
+### Installing
 
 ```bash
 git clone https://github.com/SartorialGrunt0/maskmesh
