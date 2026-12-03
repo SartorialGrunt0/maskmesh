@@ -34,10 +34,6 @@ sudo -u klipper ./install.sh uninstall
 
 Non-default layouts: `--klipper-dir DIR --config-dir DIR`. Edits to `mask_mesh_settings.cfg` are kept unless you pass `--force-config` (a backup is taken either way). `uninstall` removes only the managed parts.
 
-To opt out without uninstalling: set `mask_enable: False` in `maskmesh/mask_mesh_settings.cfg`, then `FIRMWARE_RESTART` — the macro stops injecting `ADAPTIVE=1`, so you get stock meshing.
-
-Full contract and troubleshooting: [docs/installation.md](docs/installation.md). Settings and the calibrates that deliberately do **not** get masked: [docs/configuration.md](docs/configuration.md).
-
 ## Is it working?
 
 Run `MASKMESH_STATUS` after a calibrate — the readout looks like:
@@ -49,8 +45,6 @@ last calibrate: masked=True kept=8/49
 ```
 
 `kept=8/49` is how many cells were actually probed; the rest were reconstructed at the derived margin. A `— <reason>` suffix on that last line says why a calibrate reverted to the full grid.
-
-If results look wrong, trace: `MASKMESH_STATUS` → `grep mask_mesh klippy.log` (per-run cell list and polygon bbox) → `BED_MESH_PROFILE LIST`.
 
 ## Commands
 
