@@ -18,8 +18,6 @@ MaskMesh instead probes only the points **within your object's silhouette**, the
   - Probes only the points your objects' silhouette actually covers.
 * **No Klipper source changes**
   - The adaptive seams are wrapped at startup and re-verified on every boot; an untested Klipper revision is flagged (`known_good=False`) rather than silently trusted.
-* **No parameter passing**
-  - The mask shapes come straight from your slicer's `EXCLUDE_OBJECT_DEFINE` lines — nothing to type at calibrate time.
 * **Stock output downstream**
   - The reconstructed mesh is a normal rectangular grid, so `ZMesh`, probing order, profiles, Mainsail maps, and `Z_TILT` all see exactly what they would with stock adaptive.
 
