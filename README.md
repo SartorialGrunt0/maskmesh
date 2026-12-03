@@ -2,17 +2,28 @@
 
 ![CI](https://github.com/SartorialGrunt0/maskmesh/actions/workflows/ci.yml/badge.svg)
 
-Stock `BED_MESH_CALIBRATE ADAPTIVE=1` probes the **bounding box** of your objects. 
-On a large bed with a part in a corner, most of that calibration is wasted on empty space. 
-MaskMesh instead probes only the lattice cells that **cover your object's silhouette**, then reconstructs a standard rectangular mesh.
+Stock `BED_MESH_CALIBRATE ADAPTIVE=1` probes the **bounding box** of your objects. On a large bed with a part in a corner, most of that calibration is wasted on empty space. MaskMesh instead probes only the lattice cells that **cover your object's silhouette**, then reconstructs a standard rectangular mesh.
+
+**[Key Features](#key-features)** • [Stock Adaptive Mesh vs. MaskMesh](#stock-adaptive-mesh-vs-maskmesh) • [Install](#install) • [Is it working?](#is-it-working) • [Commands](#commands) • [Troubleshooting](#troubleshooting) • [Appendix](#appendix)
 
 ![Same bed, same 7x7 lattice, two ways to pick where to probe](docs/assets/stock-adaptive-vs-maskmesh.svg)
+
+## Key Features
+
+* **No wasted probes**
+  - Probes only the lattice cells that cover your objects' silhouette (plus a derived margin). The example layout drops from 25 probes to 15.
+* **No Klipper source changes**
+  - The adaptive seams are wrapped at startup and re-verified on every boot; an untested Klipper revision is flagged (`known_good=False`) rather than silently trusted.
+* **No parameter passing**
+  - The mask shapes come straight from your slicer's `EXCLUDE_OBJECT_DEFINE` lines — nothing to type at calibrate time.
+* **Stock output downstream**
+  - The reconstructed mesh is a normal rectangular grid, so `ZMesh`, probing order, profiles, Mainsail maps, and `Z_TILT` all see exactly what they would with stock adaptive.
 
 ## Stock Adaptive Mesh vs. MaskMesh
 
 | | stock `ADAPTIVE=1` | MaskMesh |
 |---|---|---|
-| where it probes | the objects **bounding box** | probe points **within the objects boundries**, with margin |
+| where it probes | the objects' **bounding box** | probe points **within the objects' boundaries**, with margin |
 | probes on the example layout | 25 | 15 |
 | margin | `adaptive_margin`, default 0 | derived: `min(0.5 × probe spacing, 25 mm)` per calibrate |
 | mesh handed downstream | rectangular grid | **the same** grid, with unprobed cells reconstructed from neighbors |
@@ -21,7 +32,7 @@ MaskMesh instead probes only the lattice cells that **cover your object's silhou
 
 ### Prerequisites
 
-Add `[exclude_object]` to your printer.cfg, and use a slicer that emits `EXCLUDE_OBJECT_DEFINE` lines (OrcaSlicer: enable \"send exclude objects with G-code\"; Cura emits them by default). 
+Add `[exclude_object]` to your `printer.cfg`, and use a slicer that emits `EXCLUDE_OBJECT_DEFINE` lines (OrcaSlicer: enable "send exclude objects with G-code"; Cura emits them by default).
 
 ### Installing
 
@@ -31,13 +42,16 @@ cd maskmesh
 sudo -u klipper ./install.sh      # install or upgrade
 ```
 
-- If you are not using the klipper default file paths, use the following flags when you call ./install.sh `--klipper-dir DIR --config-dir DIR`. 
-- To create a fresh mesh_mash_settings.cfg on install, call `--force-config`. 
+- If you are not using the Klipper default file paths, pass `--klipper-dir DIR --config-dir DIR` when calling `install.sh`.
+- To replace an edited `mask_mesh_settings.cfg` with the shipped copy on install, pass `--force-config`.
 
 ### Uninstalling
-```bash 
+
+```bash
 sudo -u klipper ./install.sh uninstall
 ```
+
+Removes only the managed parts.
 
 ## Is it working?
 
@@ -49,15 +63,24 @@ klipper=fe4eb8659a known_good=True
 last calibrate: masked=True kept=8/49
 ```
 
-`kept=8/49` displays how many probe points were probed; the rest were reconstructed at the derived margin.
+`kept=8/49` is how many cells were actually probed; the rest were reconstructed at the derived margin. A `— <reason>` suffix on that last line says why a calibrate reverted to the full grid.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `MASKMESH_STATUS` | Shows whether masking is on, which Klipper version is covered, and what the last calibrate actually did |
-| `MASKMESH_SET POLYGONS=...` | Tells the next calibrate which shapes to mask if your slicer doesn't define it |
-| `BED_MESH_CALIBRATE` | Runs adaptively unless you call it with ADAPTIVE=0 |
+| `MASKMESH_SET POLYGONS=...` | Tells the next calibrate which shapes to mask if your slicer doesn't define them |
+| `BED_MESH_CALIBRATE` | Runs adaptively unless you call it with `ADAPTIVE=0` |
+
+## Troubleshooting
+
+* **The mask is on, but the calibrate ran the full grid.**
+  Read the `— <reason>` suffix on the `last calibrate` line in `MASKMESH_STATUS`: e.g. `no object polygons available` (your slicer didn't emit `EXCLUDE_OBJECT_DEFINE` lines), or `calibrate ran non-adaptive (no ADAPTIVE=1)`.
+* **Klipper config errors on startup.**
+  Usually a seam mismatch, or a second plugin that renames `BED_MESH_CALIBRATE` (KAMP's `Adaptive_Meshing` does too; one rename per command is allowed, so uninstall KAMP first — the installer detects it in your include tree).
+* **Status shows `known_good=False`.**
+  That Klipper revision isn't in the pinned test set. The mask still runs, but a warranty line is logged and the coverage claim doesn't apply.
 
 ## Appendix
 
@@ -68,6 +91,7 @@ last calibrate: masked=True kept=8/49
 * **[docs/development.md](docs/development.md)** — Repo layout, test inventory, and how to reproduce the comparison figures.
 
 Support notes:
+
 * **Klipper versions.** All seams are re-verified at startup; tested revisions are pinned in `KNOWN_GOOD` (`fe4eb865`, `29d4ec2`) and an untested revision logs a warranty line and reports `known_good=False` in `MASKMESH_STATUS` rather than failing.
 * **Conflicts.** KAMP's `Adaptive_Meshing` renames `BED_MESH_CALIBRATE` too; one rename per command is allowed, so uninstall it first (the installer detects it in your include tree).
 * **Figure provenance.** The comparison image is generated by `scripts/make_readme_figure.py` from `mask_geometry` with the shipped defaults, so its probe counts are computed rather than drawn.
