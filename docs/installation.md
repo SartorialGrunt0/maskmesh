@@ -2,8 +2,10 @@
 
 ## Prerequisites
 
-1. **`[exclude_object]` in your config tree.** The wrapper macro raises without
-   it (and can be silenced — see opting out below). Klipper's built-in
+1. **`[exclude_object]` in your config tree.** The wrapper macro raises
+   on an `ADAPTIVE=1` calibrate without it (a bare `BED_MESH_CALIBRATE`
+   runs stock meshing silently; it can be silenced — see opting out
+   below). Klipper's built-in
    exclude-object support ships with `[exclude_object]`; Mainsail/Fluoroline
    "exclude objects" setups already have it.
 2. **Your slicer emits `EXCLUDE_OBJECT_DEFINE` lines.** OrcaSlicer: the
@@ -46,7 +48,7 @@ sudo chown -R klipper /home/klipper/klipper/klippy/extras/mask_* \
 
 ```bash
 ./install.sh                      # install / upgrade
-./install.sh uninstall            # remove the managed parts
+./install.sh uninstall            # remove the installed files
 ./install.sh --klipper-dir DIR --config-dir DIR    # non-default layout
 ./install.sh --force-config       # replace an edited settings file
 ```
@@ -90,9 +92,11 @@ below the header, install warns and leaves the file alone.
   klipper checkout);
 * you are running as root.
 
-It **warns** (and continues) when `[exclude_object]` is absent from the config
-tree while masking is enabled, and when the include sits below the
-SAVE_CONFIG header.
+It **warns** (and continues) when `[exclude_object]` is absent from the
+config tree — that scan is conservative and checks `printer.cfg` plus
+flat `*.cfg` siblings in the config dir, not nested includes, and not
+`mask_enable` — and when an include line sits below the SAVE_CONFIG
+header (every such line is reported, not just the first).
 
 Uninstall removes the installed files and keeps the `.maskmesh-bak.*` backups
 it made. It never touches `printer.cfg`; when the include is still in your
@@ -110,9 +114,10 @@ MASKMESH_STATUS
 ```
 
 Expect `hooks armed=True ... klipper=<hash> known_good=True ... last calibrate:
-masked=False kept=0/0 — mask_enable is False (stock meshing)` or the
-"never calibrated" shape. After your first real calibrate the same line reports
-`masked=True kept=<n>/<total>` with the margin used. A masked line with an
+masked=False kept=0/0` with no reason suffix (nothing has calibrated yet);
+after a calibrate with `mask_enable: False` set, the same line ends
+`— mask_enable is False (stock meshing)`. After your first real calibrate the
+same line reports `masked=True kept=<n>/<total>` with the margin used. A masked line with an
 unexpected reason suffix (or `masked=False` after a print with objects defined)
 means masking chose a full-grid fallback — the reason tells you which, and
 `grep mask_mesh klippy.log` gives the detail.

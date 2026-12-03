@@ -45,7 +45,7 @@ rings, each ring at least three `[x, y]` points:
 
 ```
 MASKMESH_SET POLYGONS='[[[10.0,10.0],[40.0,10.0],[40.0,40.0]]]'
-BED_MESH_CALIBRATE ADAPTIVE=1
+_BED_MESH_CALIBRATE ADAPTIVE=1
 ```
 
 Semantics worth knowing:
@@ -53,8 +53,10 @@ Semantics worth knowing:
 * Polygons are **consumed once**: the next calibrate re-reads live
   `exclude_object` state, and the shipped wrapper macro's own `MASKMESH_SET`
   line overwrites hand-set polygons by design. So test through the production
-  macro path (`EXCLUDE_OBJECT_DEFINE ...` + plain `BED_MESH_CALIBRATE`), not
-  by hand-setting, unless you know why.
+  macro path (`EXCLUDE_OBJECT_DEFINE ...` + `BED_MESH_CALIBRATE ADAPTIVE=1`),
+  not by hand-setting, unless you know why — and if you do hand-set, call
+  the renamed `_BED_MESH_CALIBRATE` directly, or the wrapper's capture
+  line will replace your polygons first.
 * Live `[exclude_object]` objects take precedence; an *empty* live list falls
   back to explicit `MASKMESH_SET` polygons rather than shadowing them.
 * When both masking input sources are absent, the calibrate records
@@ -79,6 +81,7 @@ Each records its reason, so `MASKMESH_STATUS` always explains itself:
 |---|---|
 | `mask_enable: False` | `mask_enable is False (stock meshing)` |
 | no `ADAPTIVE=1`, masking on | `calibrate ran non-adaptive (pass ADAPTIVE=1 to mask)` |
+| `ADAPTIVE=1` given but stock declined adaptive (no `[exclude_object]` objects yet) | `ADAPTIVE requested but stock declined adaptive meshing` |
 | no polygons anywhere | `no object polygons available` |
 | `METHOD=rapid_scan` | `rapid_scan method active` |
 | `METHOD=manual` | `manual probe method` |
