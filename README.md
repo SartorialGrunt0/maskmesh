@@ -48,16 +48,16 @@ cd maskmesh
 sudo -u klipper ./install.sh      # install or upgrade
 ```
 
-Then add this line to `printer.cfg`, **above** the `#*# … SAVE_CONFIG` block:
+- If you are not using the Klipper default file paths, pass `--klipper-dir DIR --config-dir DIR` when calling `install.sh`.
+- To replace an edited `mask_mesh_settings.cfg` with the shipped copy on install, pass `--force-config`.
+
+Then add this line to `printer.cfg`:
 
 ```ini
 [include maskmesh/mask_mesh_settings.cfg]
 ```
 
-The installer prints the exact line for you and never edits `printer.cfg` itself. Placement matters: an include below the autosave header makes Klipper silently discard every saved value (probe `z_offset`, profiles, PID tuning). Restart Klipper after adding it.
-
-- If you are not using the Klipper default file paths, pass `--klipper-dir DIR --config-dir DIR` when calling `install.sh`.
-- To replace an edited `mask_mesh_settings.cfg` with the shipped copy on install, pass `--force-config`.
+Restart Klipper after adding it.
 
 ### Uninstalling
 
@@ -65,7 +65,7 @@ The installer prints the exact line for you and never edits `printer.cfg` itself
 sudo -u klipper ./install.sh uninstall
 ```
 
-Removes the installed files; `printer.cfg` is never touched. Remove the `[include maskmesh/mask_mesh_settings.cfg]` line yourself — Klipper refuses to start once the included file is gone.
+Remove `[include maskmesh/mask_mesh_settings.cfg]` after installing.
 
 ## Is it working?
 
@@ -85,7 +85,7 @@ last calibrate: masked=True kept=8/49
 |---|---|
 | `MASKMESH_STATUS` | Shows whether masking is on, which Klipper version is covered, and what the last calibrate actually did |
 | `MASKMESH_SET POLYGONS=...` | Tells the next calibrate which shapes to mask if your slicer doesn't define them |
-| `BED_MESH_CALIBRATE ADAPTIVE=1` | The only form that masks — adaptive and shape-following. A bare `BED_MESH_CALIBRATE` stays stock full-bed meshing |
+| `BED_MESH_CALIBRATE ADAPTIVE=1` | Calls the Mesh Mask adaptive mesh. A bare `BED_MESH_CALIBRATE` stays stock full-bed meshing |
 
 ## Troubleshooting
 
