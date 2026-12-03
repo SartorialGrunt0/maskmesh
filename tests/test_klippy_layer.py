@@ -284,6 +284,35 @@ def test_finalize_shim_v13_passthrough_unmasked():
     assert bmc.finalized[-1] is probed               # identity passthrough
 
 
+def test_finalize_shim_pre_v13_namedtuple_results():
+    # Real pre-v0.13 shape (klipper 29d4ec2, virtual-printer rig): the
+    # session appends manual_probe `probe_result` NAMEDTUPLES — a tuple
+    # subclass — and that revision's bed_mesh.probe_finalize reads
+    # p.bed_x. An isinstance(p, (list, tuple)) form test therefore misreads
+    # them as v0.13 position lists, the splice emits plain lists, and the
+    # calibrate dies AFTER all probing is paid for
+    # (AttributeError: 'list' object has no attribute 'bed_x').
+    from collections import namedtuple
+    # real manual_probe shape: six fields, not three
+    probe_result = namedtuple(
+        'probe_result', ['bed_x', 'bed_y', 'bed_z',
+                         'test_x', 'test_y', 'test_z'])
+    probe_result.__new__.__defaults__ = (0.0, 0.0, 0.0)
+    mm, pm, bmc = make()
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+    mm._adaptive = True
+    pm.probe_helper.points = _serpentine(pm.base, XS, YS)
+    mm._apply_mask(pm)
+    probed = [probe_result(x, y, 0.5)
+              for x, y in pm.probe_helper.points]
+    pm.probe_helper.finalize_callback(probed)
+    got = bmc.finalized[-1]
+    assert len(got) == len(pm.base)
+    # this is exactly stock's read: round(p.bed_x, 2)
+    assert all(round(p.bed_x, 2) is not None for p in got)
+    assert all(p.bed_z == 0.5 for p in got)
+
+
 # ---------------------------------------------------------------------
 # round beds
 
