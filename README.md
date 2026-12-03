@@ -36,6 +36,8 @@ Stock `BED_MESH_CALIBRATE ADAPTIVE=1` probes the **bounding box** of your object
 
 Add `[exclude_object]` to your `printer.cfg`, and use a slicer that emits `EXCLUDE_OBJECT_DEFINE` lines (OrcaSlicer: enable "send exclude objects with G-code"; Cura emits them by default).
 
+Note: Delta kinematic 3D printers are not supported.
+
 ### Installing
 
 ```bash
