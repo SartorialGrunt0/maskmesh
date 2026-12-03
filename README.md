@@ -2,11 +2,9 @@
 
 ![CI](https://github.com/SartorialGrunt0/maskmesh/actions/workflows/ci.yml/badge.svg)
 
-Stock `BED_MESH_CALIBRATE ADAPTIVE=1` probes the **bounding box** of your objects. On a large bed with a part in a corner, most of that calibration is wasted on empty space. MaskMesh instead probes only the lattice cells that **cover your object's silhouette**, then reconstructs a standard rectangular mesh. To everything downstream—`ZMesh`, probing order, profiles, Mainsail maps, and `Z_TILT`—the grid appears completely stock.
+Stock `BED_MESH_CALIBRATE ADAPTIVE=1` probes the **bounding box** of your objects. On a large bed with a part in a corner, most of that calibration is wasted on empty space. MaskMesh instead probes only the lattice cells that **cover your object's silhouette**, then reconstructs a standard rectangular mesh.
 
 ![Same bed, same 7x7 lattice, two ways to pick where to probe](docs/assets/stock-adaptive-vs-maskmesh.svg)
-
-MaskMesh requires no modifications to Klipper source files (the seams are wrapped at startup and re-verified on every boot) and no slicer changes beyond the `EXCLUDE_OBJECT_DEFINE` lines you already receive from \"send exclude objects with G-code\" (OrcaSlicer) or Cura's default.
 
 ## Versus regular adaptive meshing
 
@@ -23,29 +21,26 @@ MaskMesh requires no modifications to Klipper source files (the seams are wrappe
 
 ### Prerequisites
 
-An `[exclude_object]` section in your config tree (the wrapper macro raises without it), and a slicer that emits `EXCLUDE_OBJECT_DEFINE` lines.
-Nothing else changes: masking engages on an ordinary adaptive calibrate.
+An `[exclude_object]` section in your config tree, and a slicer that emits `EXCLUDE_OBJECT_DEFINE` lines (OrcaSlicer: enable \"send exclude objects with G-code\"; Cura emits them by default). No Klipper source files are modified — masking engages on an ordinary adaptive calibrate.
 
 ### Installing
 
 ```bash
 git clone https://github.com/SartorialGrunt0/maskmesh
 cd maskmesh
-sudo -u klipper ./install.sh      # install or upgrade (as the klipper user, no sudo needed for the writes)
+sudo -u klipper ./install.sh      # install or upgrade
 sudo -u klipper ./install.sh uninstall
 ```
 
-MaskMesh requires no modifications to Klipper source files (the seams are wrapped at startup and re-verified on every boot) and no slicer changes beyond the `EXCLUDE_OBJECT_DEFINE` lines you already receive from \"send exclude objects with G-code\" (OrcaSlicer) or Cura's default.
+Non-default layouts: `--klipper-dir DIR --config-dir DIR`. Edits to `mask_mesh_settings.cfg` are kept unless you pass `--force-config` (a backup is taken either way). `uninstall` removes only the managed parts.
 
-Non-default layouts: `--klipper-dir DIR --config-dir DIR`. If you have edited `mask_mesh_settings.cfg`, the installer keeps your version by default; `--force-config` replaces it (a backup is taken either way). `uninstall` removes only the managed parts.
+To opt out without uninstalling: set `mask_enable: False` in `maskmesh/mask_mesh_settings.cfg`, then `FIRMWARE_RESTART` — the macro stops injecting `ADAPTIVE=1`, so you get stock meshing.
 
-To opt out without uninstalling: set `mask_enable: False` in `maskmesh/mask_mesh_settings.cfg`, then `FIRMWARE_RESTART`. Masking off also stops the macro injecting `ADAPTIVE=1`, so you get stock meshing exactly.
-
-Full install contract, uninstall, ownership repair and the troubleshooting chain:
-[docs/installation.md](docs/installation.md). Settings, commands and the complete list of calibrates that deliberately do **not** get masked:
-[docs/configuration.md](docs/configuration.md).
+Full contract and troubleshooting: [docs/installation.md](docs/installation.md). Settings and the calibrates that deliberately do **not** get masked: [docs/configuration.md](docs/configuration.md).
 
 ## Is it working?
+
+Run `MASKMESH_STATUS` after a calibrate — the readout looks like:
 
 ```
 mask_mesh: hooks armed=True enable=True margin=auto (factor 0.50 cap 25.0, derived 19.17 on last masked run)
@@ -53,10 +48,9 @@ klipper=fe4eb8659a known_good=True
 last calibrate: masked=True kept=8/49
 ```
 
-This readout (from the `MASKMESH_STATUS` command) shows whether the mask is active, which Klipper version is covered, and the results of the last calibration. The `kept=8/49` value indicates how many cells were actually probed (the rest were reconstructed at the derived margin). A `— <reason>` suffix on that last line explains why a calibration might have reverted to the full grid.
+`kept=8/49` is how many cells were actually probed; the rest were reconstructed at the derived margin. A `— <reason>` suffix on that last line says why a calibrate reverted to the full grid.
 
-If results seem incorrect, use this chain to investigate:
-`MASKMESH_STATUS` $\rightarrow$ `grep mask_mesh klippy.log` (for per-run cell/polygon data) $\rightarrow$ `BED_MESH_PROFILE LIST`.
+If results look wrong, trace: `MASKMESH_STATUS` → `grep mask_mesh klippy.log` (per-run cell list and polygon bbox) → `BED_MESH_PROFILE LIST`.
 
 ## Commands
 
