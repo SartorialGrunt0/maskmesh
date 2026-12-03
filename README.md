@@ -1,8 +1,10 @@
-# MaskMesh — shape-following adaptive bed mesh for Klipper
+# MaskMesh — shape-aware adaptive bed mesh for Klipper
 
 ![CI](https://github.com/SartorialGrunt0/maskmesh/actions/workflows/ci.yml/badge.svg)
 
-Stock `BED_MESH_CALIBRATE ADAPTIVE=1` probes the **bounding box** of your objects. On a large bed with a part in a corner, most of that calibration is wasted on empty space. MaskMesh instead probes only the lattice cells that **cover your object's silhouette**, then reconstructs a standard rectangular mesh.
+Stock `BED_MESH_CALIBRATE ADAPTIVE=1` probes the **bounding box** of your objects. 
+On a large bed with a part in a corner, most of that calibration is wasted on empty space. 
+MaskMesh instead probes only the lattice cells that **cover your object's silhouette**, then reconstructs a standard rectangular mesh.
 
 ![Same bed, same 7x7 lattice, two ways to pick where to probe](docs/assets/stock-adaptive-vs-maskmesh.svg)
 
@@ -10,7 +12,7 @@ Stock `BED_MESH_CALIBRATE ADAPTIVE=1` probes the **bounding box** of your object
 
 | | stock `ADAPTIVE=1` | MaskMesh |
 |---|---|---|
-| where it probes | the objects' union **bounding box** | cells **inside the polygons**, plus a margin |
+| where it probes | the objects **bounding box** | probe points **within the objects boundries**, with margin |
 | probes on the example layout | 25 | 15 |
 | margin | `adaptive_margin`, default 0 | derived: `min(0.5 × probe spacing, 25 mm)` per calibrate |
 | mesh handed downstream | rectangular grid | **the same** grid, with unprobed cells reconstructed from neighbors |
@@ -19,7 +21,7 @@ Stock `BED_MESH_CALIBRATE ADAPTIVE=1` probes the **bounding box** of your object
 
 ### Prerequisites
 
-An `[exclude_object]` section in your config tree, and a slicer that emits `EXCLUDE_OBJECT_DEFINE` lines (OrcaSlicer: enable \"send exclude objects with G-code\"; Cura emits them by default). No Klipper source files are modified — masking engages on an ordinary adaptive calibrate.
+Add `[exclude_object]` to your printer.cfg, and use a slicer that emits `EXCLUDE_OBJECT_DEFINE` lines (OrcaSlicer: enable \"send exclude objects with G-code\"; Cura emits them by default). 
 
 ### Installing
 
@@ -27,14 +29,19 @@ An `[exclude_object]` section in your config tree, and a slicer that emits `EXCL
 git clone https://github.com/SartorialGrunt0/maskmesh
 cd maskmesh
 sudo -u klipper ./install.sh      # install or upgrade
+```
+
+- If you are not using the klipper default file paths, use the following flags when you call ./install.sh `--klipper-dir DIR --config-dir DIR`. 
+- To create a fresh mesh_mash_settings.cfg on install, call `--force-config`. 
+
+### Uninstalling
+```bash 
 sudo -u klipper ./install.sh uninstall
 ```
 
-Non-default layouts: `--klipper-dir DIR --config-dir DIR`. Edits to `mask_mesh_settings.cfg` are kept unless you pass `--force-config` (a backup is taken either way). `uninstall` removes only the managed parts.
-
 ## Is it working?
 
-Run `MASKMESH_STATUS` after a calibrate — the readout looks like:
+Run `MASKMESH_STATUS` after a calibrate:
 
 ```
 mask_mesh: hooks armed=True enable=True margin=auto (factor 0.50 cap 25.0, derived 19.17 on last masked run)
@@ -42,17 +49,15 @@ klipper=fe4eb8659a known_good=True
 last calibrate: masked=True kept=8/49
 ```
 
-`kept=8/49` is how many cells were actually probed; the rest were reconstructed at the derived margin. A `— <reason>` suffix on that last line says why a calibrate reverted to the full grid.
+`kept=8/49` displays how many probe points were probed; the rest were reconstructed at the derived margin.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `MASKMESH_STATUS` | Shows whether masking is on, which Klipper version is covered, and what the last calibrate actually did |
-| `MASKMESH_SET POLYGONS=...` | Tells the next calibrate which shapes to mask — for when your slicer doesn't send them itself |
-| `BED_MESH_CALIBRATE` | Still your normal call: it picks up the object shapes from your slicer automatically and runs adaptively unless you say otherwise |
-
-Nothing else changes: the stock calibrate stays available under its renamed name (`_BED_MESH_CALIBRATE`), and no other command is touched.
+| `MASKMESH_SET POLYGONS=...` | Tells the next calibrate which shapes to mask if your slicer doesn't define it |
+| `BED_MESH_CALIBRATE` | Runs adaptively unless you call it with ADAPTIVE=0 |
 
 ## Appendix
 
