@@ -343,6 +343,10 @@ def test_round_bed_disables_masking_loudly(caplog):
     assert "round" in caplog.text.lower()
     assert mm._last_run and not mm._last_run['masked']
     assert "round" in mm._last_run['reason'].lower()
+    # round-3: kept==total pinned PER PATH — a round-bed-only kept=0
+    # regression is the exact round-2 symptom and stayed GREEN on the
+    # shared default alone
+    assert mm._last_run['kept'] == mm._last_run['total'] == len(pm.base)
 
 
 def test_disable_reasons_surface_in_status():
@@ -538,6 +542,7 @@ def test_disable_paths_report_real_totals():
         mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
         mm._apply_mask(pm)
         assert mm._last_run['total'] == len(pm.base), name
+        assert mm._last_run['kept'] == len(pm.base), name
         assert mm._last_run['reason'], name
         assert mm.get_status(0.0)['reason'], name
 
@@ -549,6 +554,7 @@ def test_grid_too_small_reports_real_total():
     mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
     mm._apply_mask(pm)
     assert mm._last_run['total'] == 2
+    assert mm._last_run['kept'] == 2
 
 
 def test_lt3_kept_records_kept_not_zero():

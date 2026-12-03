@@ -166,8 +166,12 @@ if [[ "$ACTION" == uninstall ]]; then
             # literal line the user does not have was useless advice
             echo "  (pulled in by a glob or indirect include, e.g. [include"
             echo "   maskmesh/*.cfg] — not one literal settings line)"
-            echo "note: klipper refuses to start once the included file is gone —"
-            echo "note: remove or comment the include that pulls maskmesh/ in."
+            # klipper TOLERATES an unmatched wildcard include (configfile) —
+            # 'refuses to start' was true only for the literal case above;
+            # overstated warning erodes trust in the accurate ones
+            echo "note: an unmatched glob include is tolerated by klipper —"
+            echo "note: but maskmesh then never loads: remove/comment the include"
+            echo "note: that pulls maskmesh/ in (or reinstall)."
         fi
     fi
     if [[ -e "$CFG" ]]; then

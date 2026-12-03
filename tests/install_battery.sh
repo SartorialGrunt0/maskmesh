@@ -189,8 +189,7 @@ md5a=$(md5sum "$R/s16/printer_data/config/printer.cfg" | cut -d' ' -f1)
 # old uninstalls left backups INSIDE $CFG: plant one, pin it moves out
 # (round-2 A-F1: otherwise 'left in place (files install never wrote)'
 # blames files install itself wrote and the dir lingers forever)
-cp "$R/s16/printer_data/config/maskmesh/mask_mesh_settings.cfg" \
-   "$R/s16/printer_data/config/maskmesh/maskmesh-settings.cfg.maskmesh-bak.20200101-000000"
+printf 'planted-legacy-backup-marker\n' > "$R/s16/printer_data/config/maskmesh/maskmesh-settings.cfg.maskmesh-bak.20200101-000000"
 "$REPO/install.sh" uninstall --klipper-dir "$R/s16/klipper" --config-dir "$R/s16/printer_data/config" >"$R/s16-un.log" 2>&1; rc=$?
 ck "S16 uninstall ok" "[[ $rc -eq 0 ]]"
 ck "S16 settings backup survives outside the removed dir" "grep -q 'mask_margin: 7.0' '$R/s16/printer_data/config/'maskmesh-settings.cfg.maskmesh-bak.*"

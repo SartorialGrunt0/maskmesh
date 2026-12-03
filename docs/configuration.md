@@ -102,6 +102,6 @@ Each records its reason, so `MASKMESH_STATUS` always explains itself:
 | round bed (`mesh_radius`) | `round bed (lattice is not a full rectangle; cells could be probed off-bed)` |
 | lattice under 4 points | `grid too small` |
 | polygons all outside the mesh area | `all polygons outside the mesh area (stale defines or bad coords?)` |
-| fewer than 3 cells kept after margin growth | `kept N cells (<3) after margin growth — full grid probed` |
+| fewer than 3 cells survive margin growth | `mask selected N cells (<3) after margin growth — full grid probed, every cell measured` |
 | mask keeps every cell | `mask kept every lattice cell` |
 | probed count ≠ plan | `finalize length mismatch — raw passthrough to stock` |
