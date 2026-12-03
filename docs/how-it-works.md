@@ -11,11 +11,11 @@ completely stock grid.
 ## The calibrate, step by step
 
 ```
-BED_MESH_CALIBRATE [ADAPTIVE=1]
+BED_MESH_CALIBRATE ADAPTIVE=1       (masking is opt-in per call)
   └─ wrapper macro (cfg/mask_mesh_settings.cfg)
        captures printer.exclude_object.objects polygons
        → MASKMESH_SET POLYGONS=...            (consumed exactly once)
-       injects ADAPTIVE=1 when masking is enabled and none was passed
+       forwards the call unchanged — a bare calibrate stays stock
   └─ bed_mesh.cmd_BED_MESH_CALIBRATE
        update_config      → wrapper records METHOD (rapid_scan/manual)
        set_adaptive_mesh  → wrapper records whether adaptive won

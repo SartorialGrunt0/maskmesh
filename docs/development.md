@@ -19,21 +19,22 @@
 ## Portable gates (what CI runs)
 
 ```bash
-python -m pytest tests/ -q        # 71: geometry + klippy-layer pins
-bash tests/install_battery.sh     # 16 scenarios, PASS=36 checks
+python -m pytest tests/ -q        # 85: geometry + klippy-layer + macro-render pins
+bash tests/install_battery.sh     # 70 checks, PASS=*** FAIL=0
 ```
 
-CI (`.github/workflows/ci.yml`) runs both on every push and PR; the battery
-builds its fake trees from a shallow `Klipper3d/klipper` clone, so `~/klipper`
-is only needed locally.
+CI (`.github/workflows/ci.yml`) runs both on every push and PR; it installs
+`pytest` and `jinja2` (the macro-render pin renders the shipped wrapper macro
+under klipper's Jinja environment). The battery builds its fake trees from a
+shallow `Klipper3d/klipper` clone, so `~/klipper` is only needed locally.
 
 **Read the step log's own counters.** A green CI row proves nothing until the
 `PASS=/FAIL=` line comes back with `FAIL=0` — the battery is scenario-based
 and prints its own tally.
 
-Unit suite, by file: `test_mask_geometry.py` (19), `test_klippy_layer.py` (31),
+Unit suite, by file: `test_mask_geometry.py` (19), `test_klippy_layer.py` (37),
 `test_derive_margin.py` (8), `test_min_coverage.py` (4), `test_offbed_reject.py`
-(6), `test_corpus_report.py` (3).
+(6), `test_corpus_report.py` (3), `test_macro_render.py` (6).
 
 ## Klippy-layer pins, not component tests
 
@@ -47,9 +48,11 @@ call site. An object-form fake stayed green while real printers crashed twice
 
 `mask_mesh.py` uses `from . import mask_geometry`; tests import it standalone
 — keep the `try/except ImportError` shim or the klippy-layer file cannot be
-collected. A fake printer also needs `get_reactor()` + `assert_no_pause()`
-(for `gcode_macro.GetStatusWrapper`) and real `generate_points` /
-`probe_finalize` attributes, or the seam preflight raises.
+collected. A fake printer needs real `generate_points` /
+`probe_finalize` attributes, or the seam preflight raises — no
+reactor/GetStatusWrapper scaffolding is needed (the seam preflight never
+renders a macro; the old `get_reactor()`/`assert_no_pause()` claim here
+was stale, dropped on the round-2 audit).
 
 ## Virtual-printer rig (author's harness, not required for users)
 
@@ -106,5 +109,5 @@ and first-layer quality, then propose it upstream to Klipper's `bed_mesh` as an
 slice (stock full grid, stock `ADAPTIVE=1`, masked), driven over Moonraker,
 detecting completion by REST polling plus the subsystem's own completion log
 line, with the masked arm going through the production macro path
-(`EXCLUDE_OBJECT_DEFINE` + plain `BED_MESH_CALIBRATE`) rather than hand-set
+(`EXCLUDE_OBJECT_DEFINE` + `BED_MESH_CALIBRATE ADAPTIVE=1`) rather than hand-set
 polygons.

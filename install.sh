@@ -1,16 +1,13 @@
 #!/usr/bin/env bash
-# MaskMesh installer — drops the extra into a Klipper install and wires
-# the config include. Idempotent: re-run to upgrade.
+# MaskMesh installer — copies the extra and settings into a Klipper
+# install. It NEVER edits printer.cfg: add the include line yourself.
 #
 #   ./install.sh [uninstall] [--klipper-dir DIR] [--config-dir DIR]
 #                [--force-config]
 #
-# Detection order for each dir: flag > $KLIPPER_DIR/$CONFIG_DIR >
-# ~/klipper and ~/printer_data/config. printer.cfg is only ever edited
-# between the BEGIN/END MASKMESH marker lines; every run that edits it
-# first writes a timestamped .maskmesh-bak.* copy. The managed block is
-# always placed ABOVE the #*# SAVE_CONFIG autosave header — an include
-# below that header makes klipper silently discard every saved value.
+# Dir detection: flag > $KLIPPER_DIR/$CONFIG_DIR > ~/klipper and
+# ~/printer_data/config. Install prints the exact [include] line to add
+# to printer.cfg; uninstall removes only what install wrote.
 
 set -euo pipefail
 
@@ -26,16 +23,17 @@ while [[ $# -gt 0 ]]; do
         --klipper-dir) KLIPPER_DIR="$2"; shift 2 ;;
         --config-dir) CONFIG_DIR="$2"; shift 2 ;;
         --force-config) FORCE_CONFIG=1; shift ;;
-        -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
 
 B="$KLIPPER_DIR/klippy/extras"
 CFG="$CONFIG_DIR/maskmesh"
-MARK_BEGIN_RE='^# BEGIN-MASKMESH-INSTALL$'
-MARK_END_RE='^# END-MASKMESH-INSTALL'
 SAVE_RE='^#\*# *<*-* *SAVE_CONFIG'
+# a line that pulls our settings file into the load tree; any prefix or
+# trailing attrs are allowed, so relative, absolute and ./ forms all hit
+INCLUDE_RE='^[[:space:]]*\[include[[:space:]]+[^]]*maskmesh/mask_mesh_settings\.cfg[^]]*\]'
 
 die() { echo "maskmesh install: $*" >&2; exit 1; }
 
@@ -52,72 +50,6 @@ fi
 [[ -d "$B" ]] || die "no klippy/extras under '$KLIPPER_DIR' — pass --klipper-dir"
 [[ -f "$KLIPPER_DIR/klippy/extras/bed_mesh.py" ]] \
     || die "bed_mesh.py not found under '$KLIPPER_DIR' — wrong klipper dir?"
-
-# ------------------------------------------------------------------
-# printer.cfg surgery. Every edit is guarded: a marker block that is
-# not provably well-formed aborts with a clear error INSTEAD of being
-# sed'd (an unterminated range silently deletes to EOF).
-
-preflight_cfg() {
-    local f="$1"
-    if grep -q $'\r' "$f"; then
-        die "printer.cfg has CRLF line endings — convert it first ('sed -i \"s/\\r\$//\"' or dos2unix); installing on it would corrupt the marker block"
-    fi
-    local nb ne bline eline
-    nb=$(grep -c "$MARK_BEGIN_RE" "$f" || true)
-    ne=$(grep -c "$MARK_END_RE" "$f" || true)
-    if [[ "$nb" -gt 1 ]]; then
-        die "printer.cfg carries $nb BEGIN-MASKMESH-INSTALL markers — remove the stray blocks manually, then re-run"
-    fi
-    if [[ "$nb" -gt 0 && "$ne" -eq 0 ]]; then
-        die "the BEGIN-MASKMESH-INSTALL block has no END marker (hand-edit?) — restore it, or delete the BEGIN / '#*#' include / END lines manually, then re-run"
-    fi
-    if [[ "$nb" -eq 0 && "$ne" -gt 0 ]]; then
-        die "an END-MASKMESH-INSTALL marker exists with no BEGIN — fix the block manually, then re-run"
-    fi
-    if [[ "$nb" -gt 0 ]]; then
-        bline=$(grep -n "$MARK_BEGIN_RE" "$f" | head -1 | cut -d: -f1)
-        eline=$(grep -n "$MARK_END_RE" "$f" | head -1 | cut -d: -f1)
-        [[ "$eline" -gt "$bline" ]] \
-            || die "the END-MASKMESH-INSTALL marker appears BEFORE the BEGIN one — fix the block manually, then re-run"
-    fi
-}
-
-# $1=file  $2=reinsert (1) or remove (0). Rewrites atomically via a
-# temp copy and a cat-redirect, preserving mode and symlinks (a bare
-# mv of a mktemp file would leave printer.cfg mode 0600).
-manage_block() {
-    local f="$1" reinsert="$2" tmp
-    tmp="$(mktemp)"
-    cp -p "$f" "$tmp"
-    sed -i "/^# BEGIN-MASKMESH-INSTALL\$/,/$MARK_END_RE/d" "$tmp"
-    if [[ "$reinsert" == 1 ]]; then
-        local block out
-        block="$(mktemp)"; out="$(mktemp)"
-        printf '%s\n[include maskmesh/mask_mesh_settings.cfg]\n%s\n' \
-            "# BEGIN-MASKMESH-INSTALL" \
-            "# END-MASKMESH-INSTALL (managed by install.sh)" > "$block"
-        if grep -q "$SAVE_RE" "$tmp"; then
-            awk -v bl="$block" '
-                !done && /^#\*# *<*-* *SAVE_CONFIG/ {
-                    while ((getline l < bl) > 0) print l
-                    close(bl); done=1
-                }
-                { print }
-            ' "$tmp" > "$out"
-        else
-            # EOF append: glue-free (a missing trailing newline would
-            # otherwise weld the marker onto the user's last line)
-            [[ -s "$tmp" && -n "$(tail -c1 "$tmp")" ]] && echo >> "$tmp"
-            cat "$tmp" "$block" > "$out"
-        fi
-        cat "$out" > "$f"
-        rm -f "$block" "$out"
-    else
-        cat "$tmp" > "$f"
-    fi
-    rm -f "$tmp"
-}
 
 backup_cfg() {
     cp -p "$1" "$1.maskmesh-bak.$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
@@ -171,24 +103,125 @@ renamer_check() {
     fi
 }
 
+# True when the settings cfg is part of the load tree (any include form,
+# including globs). Resolved paths, not line text — a commented-out line
+# is inert and must not count.
+include_present() {
+    local f want
+    want="$(readlink -f "$CFG/mask_mesh_settings.cfg" 2>/dev/null || echo "$CFG/mask_mesh_settings.cfg")"
+    while IFS= read -r f; do
+        [[ "$(readlink -f "$f")" == "$want" ]] && return 0
+    done < <(resolve_includes "$PRINTER_CFG")
+    return 1
+}
+
+# Every loaded file whose text carries the include line (for the
+# placement warning on files the user edited).
+include_sources() {
+    local f
+    while IFS= read -r f; do
+        grep -Eq "$INCLUDE_RE" "$f" && echo "$f"
+    done < <(resolve_includes "$PRINTER_CFG")
+    return 0   # last grep may not match; pipefail must not kill callers
+}
+
+# An include below the "#*# ... SAVE_CONFIG" header makes klipper treat
+# it as a modification after the autosave block and DISCARD every saved
+# value (probe z_offset, profiles, PID). Warn, never edit.
+placement_warn() {
+    local f ln sl
+    while IFS= read -r f; do
+        sl="$(grep -nE "$SAVE_RE" "$f" | head -1 | cut -d: -f1)" || true
+        # EVERY include line, not just the first: the likeliest real
+        # offender is a DUPLICATE — the user follows this very warning,
+        # adds the include on top, forgets the below-header copy, and
+        # `head -1` then silences the warning while values still vanish.
+        while IFS= read -r ln; do
+            [[ -z "$ln" ]] && continue
+            if [[ -n "$sl" && "$ln" -gt "$sl" ]]; then
+                echo "WARNING: a maskmesh include line ($ln) in ${f#"$CONFIG_DIR"/} sits BELOW the" >&2
+                echo "WARNING: SAVE_CONFIG header — klipper silently discards saved values" >&2
+                echo "WARNING: in that position. Move or remove that include line." >&2
+            fi
+        done < <(grep -nE "$INCLUDE_RE" "$f" | cut -d: -f1)
+    done < <(include_sources)
+}
+
 # ------------------------------------------------------------------
 if [[ "$ACTION" == uninstall ]]; then
     [[ -d "$CONFIG_DIR" ]] || die "config dir '$CONFIG_DIR' not found"
     PRINTER_CFG="$CONFIG_DIR/printer.cfg"
-    if [[ -f "$PRINTER_CFG" ]]; then
-        if grep -Eq "$MARK_BEGIN_RE|$MARK_END_RE" "$PRINTER_CFG"; then
-            preflight_cfg "$PRINTER_CFG"
-            backup_cfg "$PRINTER_CFG"
-            manage_block "$PRINTER_CFG" 0
-            echo "removed include block from printer.cfg"
+    if [[ -f "$PRINTER_CFG" ]] && include_present; then
+        echo "note: maskmesh is still included from your config tree:"
+        srcs="$(include_sources)"
+        if [[ -n "$srcs" ]]; then
+            while IFS= read -r f; do
+                echo "  ${f#"$CONFIG_DIR"/}"
+            done <<< "$srcs"
+            echo "note: remove the [include maskmesh/mask_mesh_settings.cfg] line —"
+            echo "note: klipper refuses to start once the included file is gone."
+        else
+            # a glob include (e.g. [include maskmesh/*.cfg]) RESOLVES to our
+            # file but prints no line matching the settings name — naming a
+            # literal line the user does not have was useless advice
+            echo "  (pulled in by a glob or indirect include, e.g. [include"
+            echo "   maskmesh/*.cfg] — not one literal settings line)"
+            # klipper TOLERATES an unmatched wildcard include (configfile) —
+            # 'refuses to start' was true only for the literal case above;
+            # overstated warning erodes trust in the accurate ones
+            echo "note: an unmatched glob include is tolerated by klipper —"
+            echo "note: but maskmesh then never loads: remove/comment the include"
+            echo "note: that pulls maskmesh/ in (or reinstall)."
         fi
     fi
     if [[ -e "$CFG" ]]; then
-        backup_cfg "$CFG/mask_mesh_settings.cfg"
-        rm -rf "$CFG" && echo "removed $CFG"
+        # backup OUTSIDE $CFG, remove only installed files, and NEVER
+        # delete tuning we could not copy: the first-round fix backed
+        # up best-effort then rm -f'd regardless, so an unwritable
+        # config dir silently destroyed the user's tuned settings file
+        # (round-2: fail closed — leave the file in place with a WARNING).
+        if [[ -f "$CFG/mask_mesh_settings.cfg" ]]; then
+            if cmp -s "$CFG/mask_mesh_settings.cfg" "$REPO/cfg/mask_mesh_settings.cfg"; then
+                rm -f "$CFG/mask_mesh_settings.cfg"   # shipped default: nothing to keep
+            elif cp -p "$CFG/mask_mesh_settings.cfg" \
+                     "$CONFIG_DIR/maskmesh-settings.cfg.maskmesh-bak.$(date +%Y%m%d-%H%M%S)" \
+                     2>/dev/null; then
+                rm -f "$CFG/mask_mesh_settings.cfg"
+                echo "note: kept your tuned settings file as" \
+                     "maskmesh-settings.cfg.maskmesh-bak.<timestamp> in $CONFIG_DIR"
+            else
+                echo "WARNING: could not back up mask_mesh_settings.cfg to $CONFIG_DIR —"
+                echo "note: leaving your tuned settings file in place instead of deleting it"
+            fi
+        fi
+        # backups land INSIDE $CFG on the OLD upgrade path (backup_cfg wrote
+        # mask_mesh_settings.cfg.maskmesh-bak.<ts> there; later uninstall
+        # versions write the hyphen name to $CONFIG_DIR): move EVERY
+        # *.maskmesh-bak.* file out so the dir can be removed and
+        # 'left in place' never blames files install itself wrote
+        # (round-2 A-F1; final-check NEW-1: hyphen-only glob missed the
+        # real upgrade-path name — nothing historical wrote it inside)
+        for bakf in "$CFG"/*.maskmesh-bak.*; do
+            [[ -e "$bakf" ]] || continue
+            mv "$bakf" "$CONFIG_DIR/$(basename "$bakf")" 2>/dev/null || true
+        done
+        if rmdir "$CFG" 2>/dev/null; then
+            echo "removed $CFG"
+        else
+            echo "note: left $CFG in place (uninstall never removes files it did not install)"
+        fi
     fi
     rm -f "$B/mask_mesh.py" "$B/mask_geometry.py"
-    echo "uninstalled. printer.cfg edited only between the markers; .maskmesh-bak.* backups kept"
+    # a literal include left dangling by a PARTIAL earlier uninstall never
+    # tripped the include_present note (it resolves via the file, which is
+    # gone) — klipper refuses to start with it; say so (round-2 A-F6).
+    # flat printer.cfg scan only: the nested case was already caught above
+    # while the file existed.
+    if [[ ! -e "$CFG/mask_mesh_settings.cfg" ]] \
+       && grep -qE "$INCLUDE_RE" "$PRINTER_CFG" 2>/dev/null; then
+        echo "note: [include maskmesh/mask_mesh_settings.cfg] is in printer.cfg but the file is gone — klipper refuses to start; remove or comment that line"
+    fi
+    echo "uninstalled: installed files removed; printer.cfg was never edited by this script"
     exit 0
 fi
 
@@ -226,16 +259,12 @@ for f in "$PRINTER_CFG" "$CONFIG_DIR"/*.cfg; do
 done
 if [[ "$have_excl" -eq 0 ]]; then
     echo "WARNING: no [exclude_object] section found in the config tree."
-    echo "WARNING: masking needs slicer EXCLUDE_OBJECT lines; the wrapper"
-    echo "WARNING: macro will RAISE on BED_MESH_CALIBRATE until you add"
+    echo "WARNING: masking needs slicer EXCLUDE_OBJECT lines; an adaptive"
+    echo "WARNING: BED_MESH_CALIBRATE will RAISE until you add"
     echo "WARNING: '[exclude_object]' or set mask_enable: False."
 fi
 
 renamer_check
-preflight_cfg "$PRINTER_CFG"
-
-# per-run backup of the file we are about to edit
-backup_cfg "$PRINTER_CFG"
 
 install -D -m 0644 "$REPO/klippy/mask_mesh.py" "$B/mask_mesh.py"
 install -D -m 0644 "$REPO/mask_geometry.py" "$B/mask_geometry.py"
@@ -258,12 +287,27 @@ else
         "$CFG/mask_mesh_settings.cfg"
 fi
 
-# upgrade-safe include: exactly one managed block, above SAVE_CONFIG
-manage_block "$PRINTER_CFG" 1
-
 echo "installed:"
 echo "  $B/mask_mesh.py"
 echo "  $B/mask_geometry.py"
 echo "  $CFG/mask_mesh_settings.cfg"
-echo "  include block in $PRINTER_CFG (above the SAVE_CONFIG block)"
-echo "restart klipper (FIRMWARE_RESTART or the klipper service) to load."
+
+if include_present; then
+    echo "  include: already present in your config tree"
+    placement_warn
+    echo ""
+    echo "restart klipper (FIRMWARE_RESTART or the klipper service) to load."
+else
+    cat <<EOF
+
+NEXT STEP — add this line to printer.cfg, ABOVE the '#*#' SAVE_CONFIG block:
+
+    [include maskmesh/mask_mesh_settings.cfg]
+
+  $PRINTER_CFG
+  (an include below that header makes klipper silently discard every
+   saved value — probe z_offset, profiles, PID tuning)
+
+Then restart klipper (FIRMWARE_RESTART or the klipper service) to load.
+EOF
+fi

@@ -22,65 +22,96 @@ EOF
 PASS=0; FAIL=0
 ck() { if eval "$2"; then echo "PASS $1"; PASS=$((PASS+1)); else echo "FAIL $1"; FAIL=$((FAIL+1)); fi; }
 
-# ---- S1: fresh install, SAVE_CONFIG present: block must be ABOVE it
+# ---- S1: fresh install NEVER edits printer.cfg; prints the NEXT STEP
+# include line; the saved autosave value stays put.
 mkroot s1
 printf '[printer]\n[bed_mesh]\n[exclude_object]\n#*# <---------------------- SAVE_CONFIG ---------------------->\n#*# DO NOT EDIT THIS BLOCK OR BELOW. The contents are auto-generated.\n#*#\n#*# [probe]\n#*# z_offset = 2.450\n' > "$R/s1/printer_data/config/printer.cfg"
+md5a=$(md5sum "$R/s1/printer_data/config/printer.cfg" | cut -d' ' -f1)
 "$REPO/install.sh" --klipper-dir "$R/s1/klipper" --config-dir "$R/s1/printer_data/config" >"$R/s1.log" 2>&1; rc=$?
 ck S1-exit "[[ $rc -eq 0 ]]"
-b=$(grep -n 'BEGIN-MASKMESH' "$R/s1/printer_data/config/printer.cfg" | cut -d: -f1)
-s=$(grep -n 'SAVE_CONFIG' "$R/s1/printer_data/config/printer.cfg" | cut -d: -f1)
-ck "S1 block above SAVE header" "[[ $b -lt $s ]]"
-ck "S1 saved value still after header" "grep -q 'z_offset = 2.450' <(tail -n +\$s '$R/s1/printer_data/config/printer.cfg')"
+ck "S1 printer.cfg untouched" "[[ '$md5a' == \$(md5sum '$R/s1/printer_data/config/printer.cfg' | cut -d' ' -f1) ]]"
+ck "S1 prints NEXT STEP" "grep -q 'NEXT STEP' '$R/s1.log'"
+ck "S1 names the include line" "grep -qF '[include maskmesh/mask_mesh_settings.cfg]' '$R/s1.log'"
+ck "S1 no backup file" "! ls '$R/s1/printer_data/config/'*.maskmesh-bak* >/dev/null 2>&1"
 
-# ---- S2: idempotent upgrade
+# ---- S2: idempotent upgrade, still zero printer.cfg writes
 "$REPO/install.sh" --klipper-dir "$R/s1/klipper" --config-dir "$R/s1/printer_data/config" >>"$R/s1.log" 2>&1; rc=$?
 ck S2-rerun "[[ $rc -eq 0 ]]"
-ck "S2 single block" "[[ \$(grep -c 'BEGIN-MASKMESH' '$R/s1/printer_data/config/printer.cfg') -eq 1 ]]"
-ck "S2 single include" "[[ \$(grep -c 'include maskmesh' '$R/s1/printer_data/config/printer.cfg') -eq 1 ]]"
+ck "S2 printer.cfg still untouched" "[[ '$md5a' == \$(md5sum '$R/s1/printer_data/config/printer.cfg' | cut -d' ' -f1) ]]"
 
 # ---- S3: uninstall byte-identity (fresh root, install, uninstall)
 mkroot s3
 printf '[printer]\n[bed_mesh]\n[exclude_object]\nmcu: foo\n#*# <---------------------- SAVE_CONFIG ---------------------->\n#*# DO NOT EDIT THIS BLOCK OR BELOW. The contents are auto-generated.\n#*#\n#*# [probe]\n#*# z_offset = 2.450\n' > "$R/s3/printer_data/config/printer.cfg"
 md5a=$(md5sum "$R/s3/printer_data/config/printer.cfg" | cut -d' ' -f1)
-"$REPO/install.sh" --klipper-dir "$R/s3/klipper" --config-dir "$R/s3/printer_data/config" >/dev/null 2>&1
-"$REPO/install.sh" uninstall --klipper-dir "$R/s3/klipper" --config-dir "$R/s3/printer_data/config" >/dev/null 2>&1
+"$REPO/install.sh" --klipper-dir "$R/s3/klipper" --config-dir "$R/s3/printer_data/config" >/dev/null 2>&1; rc=$?
+ck "S3 install ok" "[[ $rc -eq 0 ]]"
+"$REPO/install.sh" uninstall --klipper-dir "$R/s3/klipper" --config-dir "$R/s3/printer_data/config" >"$R/s3.log" 2>&1; rc=$?
+ck "S3 uninstall ok" "[[ $rc -eq 0 ]]"
 md5b=$(md5sum "$R/s3/printer_data/config/printer.cfg" | cut -d' ' -f1)
 ck "S3 byte-identical uninstall" "[[ '$md5a' == '$md5b' ]]"
-ck "S3 extras removed" "[[ ! -f '$R/s3/klipper/klippy/extras/mask_mesh.py' ]]"
+ck "S3 both extras removed" "[[ ! -f '$R/s3/klipper/klippy/extras/mask_mesh.py' && ! -f '$R/s3/klipper/klippy/extras/mask_geometry.py' ]]"
 ck "S3 mode preserved" "[[ \$(stat -c %a '$R/s3/printer_data/config/printer.cfg') == 644 ]]"
+ck "S3 no include note when include absent" "! grep -q 'still included' '$R/s3.log'"
 
-# ---- S4: hand-edited END removed -> abort, file untouched
+# ---- S3b: user added the include themselves -> install detects it, and
+# uninstall warns about the dangling include (never edits it)
+mkroot s3b
+printf '[printer]\n[bed_mesh]\n[exclude_object]\n[include maskmesh/mask_mesh_settings.cfg]\n' > "$R/s3b/printer_data/config/printer.cfg"
+md5a=$(md5sum "$R/s3b/printer_data/config/printer.cfg" | cut -d' ' -f1)
+"$REPO/install.sh" --klipper-dir "$R/s3b/klipper" --config-dir "$R/s3b/printer_data/config" >"$R/s3b.log" 2>&1; rc=$?
+ck "S3b install ok" "[[ $rc -eq 0 ]]"
+ck "S3b detects existing include" "grep -q 'already present' '$R/s3b.log'"
+ck "S3b no NEXT STEP" "! grep -q 'NEXT STEP' '$R/s3b.log'"
+"$REPO/install.sh" uninstall --klipper-dir "$R/s3b/klipper" --config-dir "$R/s3b/printer_data/config" >"$R/s3b-un.log" 2>&1; rc=$?
+ck "S3b uninstall exits 0" "[[ $rc -eq 0 ]]"
+ck "S3b uninstall warns dangling include" "grep -q 'still included' '$R/s3b-un.log'"
+ck "S3b uninstall leaves printer.cfg untouched" "[[ '$md5a' == \$(md5sum '$R/s3b/printer_data/config/printer.cfg' | cut -d' ' -f1) ]]"
+ck "S3b settings file gone" "[[ ! -f '$R/s3b/printer_data/config/maskmesh/mask_mesh_settings.cfg' ]]"
+
+# ---- S3c: include below the SAVE_CONFIG header -> warn, never edit
+mkroot s3c
+printf '[printer]\n[bed_mesh]\n[exclude_object]\n#*# <---------------------- SAVE_CONFIG ---------------------->\n#*# DO NOT EDIT THIS BLOCK OR BELOW. The contents are auto-generated.\n#*#\n#*# [probe]\n#*# z_offset = 2.450\n[include maskmesh/mask_mesh_settings.cfg]\n' > "$R/s3c/printer_data/config/printer.cfg"
+md5a=$(md5sum "$R/s3c/printer_data/config/printer.cfg" | cut -d' ' -f1)
+"$REPO/install.sh" --klipper-dir "$R/s3c/klipper" --config-dir "$R/s3c/printer_data/config" >"$R/s3c.log" 2>&1; rc=$?
+ck "S3c install ok" "[[ $rc -eq 0 ]]"
+ck "S3c warns placement" "grep -q 'BELOW' '$R/s3c.log'"
+ck "S3c cfg untouched" "[[ '$md5a' == \$(md5sum '$R/s3c/printer_data/config/printer.cfg' | cut -d' ' -f1) ]]"
+
+# ---- S3d: include ABOVE the header AND a DUPLICATE BELOW it -> must still
+# warn: the user followed the placement advice, forgot the old copy, and
+# values below the header would still be discarded (head -1 silenced this)
+mkroot s3d
+printf '[printer]\n[bed_mesh]\n[exclude_object]\n[include maskmesh/mask_mesh_settings.cfg]\n#*# <---------------------- SAVE_CONFIG ---------------------->\n#*# DO NOT EDIT THIS BLOCK OR BELOW. The contents are auto-generated.\n#*#\n[include maskmesh/mask_mesh_settings.cfg]\n' > "$R/s3d/printer_data/config/printer.cfg"
+md5a=$(md5sum "$R/s3d/printer_data/config/printer.cfg" | cut -d' ' -f1)
+"$REPO/install.sh" --klipper-dir "$R/s3d/klipper" --config-dir "$R/s3d/printer_data/config" >"$R/s3d.log" 2>&1; rc=$?
+ck "S3d install ok" "[[ $rc -eq 0 ]]"
+ck "S3d warns duplicate below header" "grep -q 'BELOW' '$R/s3d.log'"
+ck "S3d cfg untouched" "[[ '$md5a' == \$(md5sum '$R/s3d/printer_data/config/printer.cfg' | cut -d' ' -f1) ]]"
+
+# ---- S4: CRLF printer.cfg is now harmless (nothing is edited)
 mkroot s4
-printf '[printer]\n[bed_mesh]\n[exclude_object]\n# BEGIN-MASKMESH-INSTALL\n[include maskmesh/mask_mesh_settings.cfg]\n[probe]\npin: PA1\n[heater_bed]\nname: bed\n' > "$R/s4/printer_data/config/printer.cfg"
+printf '[printer]\r\n[bed_mesh]\r\n[exclude_object]\r\n' > "$R/s4/printer_data/config/printer.cfg"
 md5a=$(md5sum "$R/s4/printer_data/config/printer.cfg" | cut -d' ' -f1)
 "$REPO/install.sh" --klipper-dir "$R/s4/klipper" --config-dir "$R/s4/printer_data/config" >"$R/s4.log" 2>&1; rc=$?
-ck "S4 aborts nonzero" "[[ $rc -ne 0 ]]"
-ck "S4 file untouched" "[[ '$md5a' == \$(md5sum '$R/s4/printer_data/config/printer.cfg' | cut -d' ' -f1) ]]"
-ck "S4 explains END" "grep -qi 'END' '$R/s4.log'"
+ck "S4 CRLF install ok" "[[ $rc -eq 0 ]]"
+ck "S4 CRLF cfg untouched" "[[ '$md5a' == \$(md5sum '$R/s4/printer_data/config/printer.cfg' | cut -d' ' -f1) ]]"
 
-# ---- S5: CRLF -> abort
+# ---- S5: symlinked printer.cfg stays a symlink and is not rewritten
 mkroot s5
-printf '[printer]\r\n[bed_mesh]\r\n[exclude_object]\r\n' > "$R/s5/printer_data/config/printer.cfg"
-"$REPO/install.sh" --klipper-dir "$R/s5/klipper" --config-dir "$R/s5/printer_data/config" >"$R/s5.log" 2>&1; rc=$?
-ck "S5 aborts on CRLF" "[[ $rc -ne 0 ]] && grep -qi 'crlf' '$R/s5.log'"
+printf '[printer]\n[bed_mesh]\n[exclude_object]\n' > "$R/s5/printer_data/config/real.cfg"
+ln -s real.cfg "$R/s5/printer_data/config/printer.cfg"
+"$REPO/install.sh" --klipper-dir "$R/s5/klipper" --config-dir "$R/s5/printer_data/config" >/dev/null 2>&1; rc=$?
+ck "S5 install ok" "[[ $rc -eq 0 ]]"
+ck "S5 still a symlink" "[[ -L '$R/s5/printer_data/config/printer.cfg' ]]"
+ck "S5 target untouched" "! grep -q 'maskmesh' '$R/s5/printer_data/config/real.cfg'"
 
-# ---- S6: no trailing newline, no SAVE block -> not glued, one block
+# ---- S6: no trailing newline, no SAVE block -> untouched
 mkroot s6
 printf '[printer]\n[bed_mesh]\n[exclude_object]\n[include macros.cfg]' > "$R/s6/printer_data/config/printer.cfg"
-"$REPO/install.sh" --klipper-dir "$R/s6/klipper" --config-dir "$R/s6/printer_data/config" >/dev/null 2>&1
-ck "S6 no glue line" "! grep -q 'macros.cfg]# BEGIN' '$R/s6/printer_data/config/printer.cfg'"
-ck "S6 one block" "[[ \$(grep -c 'BEGIN-MASKMESH' '$R/s6/printer_data/config/printer.cfg') -eq 1 ]]"
-# and the uninstall round-trip on it
-"$REPO/install.sh" uninstall --klipper-dir "$R/s6/klipper" --config-dir "$R/s6/printer_data/config" >/dev/null 2>&1
-ck "S6 include gone" "! grep -q 'maskmesh' '$R/s6/printer_data/config/printer.cfg'"
-
-# ---- S7: symlinked printer.cfg survives surgery
-mkroot s7
-printf '[printer]\n[bed_mesh]\n[exclude_object]\n' > "$R/s7/printer_data/config/real.cfg"
-ln -s real.cfg "$R/s7/printer_data/config/printer.cfg"
-"$REPO/install.sh" --klipper-dir "$R/s7/klipper" --config-dir "$R/s7/printer_data/config" >/dev/null 2>&1
-ck "S7 still a symlink" "[[ -L '$R/s7/printer_data/config/printer.cfg' ]]"
-ck "S7 target has block" "grep -q 'BEGIN-MASKMESH' '$R/s7/printer_data/config/real.cfg'"
+md5a=$(md5sum "$R/s6/printer_data/config/printer.cfg" | cut -d' ' -f1)
+"$REPO/install.sh" --klipper-dir "$R/s6/klipper" --config-dir "$R/s6/printer_data/config" >/dev/null 2>&1; rc=$?
+ck "S6 install ok" "[[ $rc -eq 0 ]]"
+ck "S6 no-newline cfg untouched" "[[ '$md5a' == \$(md5sum '$R/s6/printer_data/config/printer.cfg' | cut -d' ' -f1) ]]"
 
 # ---- S8: KAMP-style renamer IN THE LOAD TREE (included) -> abort
 mkroot s8
@@ -111,7 +142,6 @@ ck "S8c commented renamer installs" "grep -q 'installed:' '$R/s8c.log'"
 ck "S9 real-klipper preflight" "grep -q 'installed:' '$R/s1.log'"
 
 # ---- S10: user tuning in settings cfg survives upgrade
-ck "S10 setup" "true"
 printf 'mask_margin: 7.0\n' >> "$R/s1/printer_data/config/maskmesh/mask_mesh_settings.cfg"
 "$REPO/install.sh" --klipper-dir "$R/s1/klipper" --config-dir "$R/s1/printer_data/config" >"$R/s10.log" 2>&1
 ck "S10 tuning kept" "grep -q 'mask_margin: 7.0' '$R/s1/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
@@ -119,7 +149,7 @@ ck "S10 says kept" "grep -q 'kept your edited' '$R/s10.log'"
 "$REPO/install.sh" --force-config --klipper-dir "$R/s1/klipper" --config-dir "$R/s1/printer_data/config" >"$R/s10b.log" 2>&1
 ck "S10 force replaces" "! grep -q 'mask_margin: 7.0' '$R/s1/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
 
-# ---- S11: missing-seam bed_mesh aborts BEFORE touching printer.cfg
+# ---- S11: missing-seam bed_mesh aborts BEFORE writing anything
 mkroot s11
 grep -v 'def generate_points' ~/klipper/klippy/extras/bed_mesh.py > "$R/s11/klipper/klippy/extras/bed_mesh.py"
 cp ~/klipper/klippy/extras/probe.py "$R/s11/klipper/klippy/extras/"
@@ -128,14 +158,12 @@ md5a=$(md5sum "$R/s11/printer_data/config/printer.cfg" | cut -d' ' -f1)
 "$REPO/install.sh" --klipper-dir "$R/s11/klipper" --config-dir "$R/s11/printer_data/config" >"$R/s11.log" 2>&1; rc=$?
 ck "S11 aborts" "[[ $rc -ne 0 ]]"
 ck "S11 cfg untouched, no backup" "[[ '$md5a' == \$(md5sum '$R/s11/printer_data/config/printer.cfg' | cut -d' ' -f1) ]] && ! ls '$R/s11/printer_data/config/'*.maskmesh-bak* >/dev/null 2>&1"
+ck "S11 no extras written" "[[ ! -f '$R/s11/klipper/klippy/extras/mask_mesh.py' ]]"
 
 # ---- S12: git tree untouched by installer syntax check
 cd "$REPO" && ck "S12 no dirty pyc" "! git status --porcelain | grep -q pycache"
 
 # ---- S13: root guard refuses uid 0 BEFORE ANY write (id shim, not real sudo)
-# fresh root so placement is pinned: with the guard, NOTHING may appear
-# (extras files, config/maskmesh dir, backups); a guard moved past the
-# extras-copy would fail this.
 mkdir -p "$R/shim"
 printf '#!/bin/sh\nif [ "$1" = "-u" ]; then echo 0; else /usr/bin/id "$@"; fi\n' > "$R/shim/id"
 chmod +x "$R/shim/id"
@@ -143,18 +171,67 @@ mkroot s13
 printf '[printer]\n[bed_mesh]\n[exclude_object]\n' > "$R/s13/printer_data/config/printer.cfg"
 md5c=$(md5sum "$R/s13/printer_data/config/printer.cfg" | cut -d' ' -f1)
 PATH="$R/shim:$PATH" "$REPO/install.sh" --klipper-dir "$R/s13/klipper" --config-dir "$R/s13/printer_data/config" >"$R/s13.log" 2>&1; rc=$?
-ck "S13 refuses uid 0 with guidance" "[[ \$rc -eq 1 ]] && grep -q 'refusing to run as root' '$R/s13.log'"
+ck "S13 refuses uid 0 with guidance" "[[ $rc -eq 1 ]] && grep -q 'refusing to run as root' '$R/s13.log'"
 ck "S13 cfg untouched" "[[ '$md5c' == \$(md5sum '$R/s13/printer_data/config/printer.cfg' | cut -d' ' -f1) ]]"
 ck "S13 no extras written" "! ls '$R/s13/klipper/klippy/extras/'mask_* >/dev/null 2>&1"
-ck "S13 no config dir, no backups" "! ls '$R/s13/printer_data/config/maskmesh' >/dev/null 2>&1 && ! ls '$R/s13/printer_data/config/'*.maskmesh-bak* >/dev/null 2>&1"
+ck "S13 no config dir" "! ls '$R/s13/printer_data/config/maskmesh' >/dev/null 2>&1"
 
-# ---- S15: macro gates the ADAPTIVE default on mask_mesh.enable —
-# opt-out must restore STOCK meshing, not silently stay adaptive.
+# ---- S16: uninstall keeps a settings backup OUTSIDE maskmesh/, removes
+# only installed files (a user file in the dir survives), and the dangling
+# -include note renders usefully for a GLOB include
+mkroot s16
+printf '[printer]\n[bed_mesh]\n[exclude_object]\n[include maskmesh/*.cfg]\n' > "$R/s16/printer_data/config/printer.cfg"
+"$REPO/install.sh" --klipper-dir "$R/s16/klipper" --config-dir "$R/s16/printer_data/config" >"$R/s16.log" 2>&1; rc=$?
+ck "S16 glob include accepted at install" "[[ $rc -eq 0 ]] && grep -q 'already present' '$R/s16.log'"
+printf 'mask_margin: 7.0\n' >> "$R/s16/printer_data/config/maskmesh/mask_mesh_settings.cfg"
+echo 'echo not-installed' > "$R/s16/printer_data/config/maskmesh/my_custom.cfg"
+md5a=$(md5sum "$R/s16/printer_data/config/printer.cfg" | cut -d' ' -f1)
+# old uninstalls left backups INSIDE $CFG: plant one, pin it moves out
+# (round-2 A-F1: otherwise 'left in place (files install never wrote)'
+# blames files install itself wrote and the dir lingers forever)
+printf 'planted-legacy-backup-marker\n' > "$R/s16/printer_data/config/maskmesh/mask_mesh_settings.cfg.maskmesh-bak.20200101-000000"
+# both historical in-dir backup NAMES must move: underscore (upgrade
+# path, backup_cfg) AND hyphen (later uninstall naming) — without the
+# second plant an underscore-only mv glob passes
+printf 'planted-legacy-backup-hyphen\n' > "$R/s16/printer_data/config/maskmesh/maskmesh-settings.cfg.maskmesh-bak.20200101-000001"
+"$REPO/install.sh" uninstall --klipper-dir "$R/s16/klipper" --config-dir "$R/s16/printer_data/config" >"$R/s16-un.log" 2>&1; rc=$?
+ck "S16 uninstall ok" "[[ $rc -eq 0 ]]"
+ck "S16 settings backup survives outside the removed dir" "grep -q 'mask_margin: 7.0' '$R/s16/printer_data/config/'maskmesh-settings.cfg.maskmesh-bak.*"
+ck "S16 settings file itself removed" "[[ ! -f '$R/s16/printer_data/config/maskmesh/mask_mesh_settings.cfg' ]]"
+ck "S16 user file in maskmesh/ preserved" "[[ -f '$R/s16/printer_data/config/maskmesh/my_custom.cfg' ]]"
+ck "S16 says it left the dir" "grep -q 'left .* in place' '$R/s16-un.log'"
+ck "S16 old in-dir backup moved out to config root" "[[ -f '$R/s16/printer_data/config/mask_mesh_settings.cfg.maskmesh-bak.20200101-000000' ]] && ! grep -q 'mask_margin: 7.0' '$R/s16/printer_data/config/mask_mesh_settings.cfg.maskmesh-bak.20200101-000000'"
+ck "S16 hyphen-named in-dir backup moved out too" "[[ -f '$R/s16/printer_data/config/maskmesh-settings.cfg.maskmesh-bak.20200101-000001' ]] && ! grep -q 'mask_margin: 7.0' '$R/s16/printer_data/config/maskmesh-settings.cfg.maskmesh-bak.20200101-000001'"
+ck "S16 glob include note renders" "grep -q 'glob or indirect' '$R/s16-un.log'"
+ck "S16 cfg untouched" "[[ '$md5a' == \$(md5sum '$R/s16/printer_data/config/printer.cfg' | cut -d' ' -f1) ]]"
+
+# ---- S15: masking is opt-in per call — the shipped macro must NOT inject
+# ADAPTIVE=1, and the exclude_object raise must fire only for adaptive calls.
 mkroot s15
 printf '[printer]\n[bed_mesh]\n[exclude_object]\n' > "$R/s15/printer_data/config/printer.cfg"
 "$REPO/install.sh" --klipper-dir "$R/s15/klipper" --config-dir "$R/s15/printer_data/config" >"$R/s15.log" 2>&1; rc=$?
 ck "S15 install ok" "[[ $rc -eq 0 ]]"
-ck "S15 ADAPTIVE gated on enable" "grep -Eq 'ADAPTIVE. not in params and printer.mask_mesh.enable' '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
+ck "S15 no ADAPTIVE injection" "! grep -q \"'ADAPTIVE' not in params\" '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
+ck "S15 raise gated on ADAPTIVE" "grep -qF \"'ADAPTIVE' in params and params['ADAPTIVE']|int != 0\" '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
+ck "S15 still captures polygons" "grep -q 'MASKMESH_SET POLYGONS' '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
+ck "S15 forward line exists" "grep -q '^[[:space:]]*_BED_MESH_CALIBRATE' '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
+ck "S15 forward line injects nothing" "! grep '^[[:space:]]*_BED_MESH_CALIBRATE' '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg' | grep -q ADAPTIVE"
+
+# ---- S17: backup fail-closed: an unwritable config dir must NOT cost the
+# user their tuned settings (round-2 A-F2: cp || true then rm -f lost
+# them silently). chmod restored at scenario end so reruns stay clean.
+mkroot s17
+printf '[printer]\n[bed_mesh]\n[exclude_object]\n' > "$R/s17/printer_data/config/printer.cfg"
+"$REPO/install.sh" --klipper-dir "$R/s17/klipper" --config-dir "$R/s17/printer_data/config" >"$R/s17.log" 2>&1; rc=$?
+ck "S17 install ok" "[[ $rc -eq 0 ]]"
+printf 'mask_margin: 7.0\n' >> "$R/s17/printer_data/config/maskmesh/mask_mesh_settings.cfg"
+chmod 555 "$R/s17/printer_data/config"
+"$REPO/install.sh" uninstall --klipper-dir "$R/s17/klipper" --config-dir "$R/s17/printer_data/config" >"$R/s17-un.log" 2>&1; rc=$?
+chmod 755 "$R/s17/printer_data/config"
+ck "S17 uninstall exits 0 despite read-only dir" "[[ $rc -eq 0 ]]"
+ck "S17 warns backup failed" "grep -q 'could not back up' '$R/s17-un.log'"
+ck "S17 tuned settings file kept (fail closed)" "grep -q 'mask_margin: 7.0' '$R/s17/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
+ck "S17 extras still removed" "[[ ! -f '$R/s17/klipper/klippy/extras/mask_mesh.py' ]] && [[ ! -f '$R/s17/klipper/klippy/extras/mask_geometry.py' ]]"
 
 echo "-----"
 echo "PASS=$PASS FAIL=$FAIL"

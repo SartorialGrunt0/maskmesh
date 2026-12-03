@@ -18,8 +18,6 @@ MaskMesh instead probes only the points **within your object's silhouette**, the
   - Probes only the points your objects' silhouette actually covers.
 * **No Klipper source changes**
   - The adaptive seams are wrapped at startup and re-verified on every boot; an untested Klipper revision is flagged (`known_good=False`) rather than silently trusted.
-* **No parameter passing**
-  - The mask shapes come straight from your slicer's `EXCLUDE_OBJECT_DEFINE` lines — nothing to type at calibrate time.
 * **Stock output downstream**
   - The reconstructed mesh is a normal rectangular grid, so `ZMesh`, probing order, profiles, Mainsail maps, and `Z_TILT` all see exactly what they would with stock adaptive.
 
@@ -51,13 +49,21 @@ sudo -u klipper ./install.sh      # install or upgrade
 - If you are not using the Klipper default file paths, pass `--klipper-dir DIR --config-dir DIR` when calling `install.sh`.
 - To replace an edited `mask_mesh_settings.cfg` with the shipped copy on install, pass `--force-config`.
 
+Then add this line to `printer.cfg`:
+
+```ini
+[include maskmesh/mask_mesh_settings.cfg]
+```
+
+Restart Klipper after adding it.
+
 ### Uninstalling
 
 ```bash
 sudo -u klipper ./install.sh uninstall
 ```
 
-Removes only the managed parts.
+Remove `[include maskmesh/mask_mesh_settings.cfg]` after uninstalling.
 
 ## Is it working?
 
@@ -76,13 +82,13 @@ last calibrate: masked=True kept=8/49
 | Command | What it does |
 |---|---|
 | `MASKMESH_STATUS` | Shows whether masking is on, which Klipper version is covered, and what the last calibrate actually did |
-| `MASKMESH_SET POLYGONS=...` | Tells the next calibrate which shapes to mask if your slicer doesn't define them |
-| `BED_MESH_CALIBRATE` | Runs adaptively unless you call it with `ADAPTIVE=0` |
+| `MASKMESH_SET POLYGONS=...` | Sets shapes manually — inspection/debug only: on stock bed_mesh masking always follows the live `[exclude_object]` verdict, so hand-set polygons never drive it alone (see configuration.md) |
+| `BED_MESH_CALIBRATE ADAPTIVE=1` | Calls the MaskMesh adaptive mesh. A bare `BED_MESH_CALIBRATE` stays stock full-bed meshing |
 
 ## Troubleshooting
 
 * **The mask is on, but the calibrate ran the full grid.**
-  Read the `— <reason>` suffix on the `last calibrate` line in `MASKMESH_STATUS`: e.g. `no object polygons available` (your slicer didn't emit `EXCLUDE_OBJECT_DEFINE` lines), or `calibrate ran non-adaptive (no ADAPTIVE=1)`.
+  Read the `— <reason>` suffix on the `last calibrate` line in `MASKMESH_STATUS`: e.g. `no object polygons available` (your slicer didn't emit `EXCLUDE_OBJECT_DEFINE` lines), or `calibrate ran non-adaptive (pass ADAPTIVE=1 to mask)`.
 * **Klipper config errors on startup.**
   Usually a seam mismatch, or a second plugin that renames `BED_MESH_CALIBRATE` (KAMP's `Adaptive_Meshing` does too; one rename per command is allowed, so uninstall KAMP first — the installer detects it in your include tree).
 * **Status shows `known_good=False`.**
