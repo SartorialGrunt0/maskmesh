@@ -71,6 +71,7 @@ class MaskMesh:
         # per-run state
         self._polygons = []
         self._adaptive = False
+        self._adaptive_requested = False
         self._scan_method = False
         self._manual_method = False
         self._plan = None
@@ -89,10 +90,23 @@ class MaskMesh:
 
     # ------------------------------------------------------------------
 
+    def _status_run(self):
+        # A DISABLED install never wraps start_probe, so no _last_run is
+        # ever recorded — yet MASKMESH_STATUS must still explain itself
+        # (fail-loud law). Production cannot reach _apply_mask when
+        # disabled, so the documented reason is derived here rather than
+        # recorded on a path only a test drives.
+        if self._last_run is not None:
+            return self._last_run
+        if not self.enable:
+            return {'masked': False, 'kept': 0, 'total': 0,
+                    'reason': "mask_enable is False (stock meshing)"}
+        return {'masked': False, 'kept': 0, 'total': 0}
+
     def get_status(self, eventtime):
         # report the LAST COMPLETED calibrate (the live plan slot is
         # cleared by finalize before the operator can read it)
-        run = self._last_run or {'masked': False, 'kept': 0, 'total': 0}
+        run = self._status_run()
         return {'enable': self.enable,
                 'reason': run.get('reason'),
                 # last run's effective margin; None = never masked,
@@ -123,7 +137,7 @@ class MaskMesh:
     def cmd_MASKMESH_STATUS(self, gcmd):
         ver = getattr(self.printer, 'get_klippy_git_version',
                       lambda: '')()
-        run = self._last_run or {'masked': False, 'kept': 0, 'total': 0}
+        run = self._status_run()
         gcmd.respond_info(
             "mask_mesh: hooks armed=%s enable=%s margin=%s\n"
             "klipper=%s known_good=%s\n"
@@ -179,6 +193,14 @@ class MaskMesh:
             if name in owner.__dict__:
                 raise self.printer.config_error(
                     "mask_mesh: foreign wrapper detected on '%s'" % name)
+        # the round-bed guard is a POLICY, not a motion seam: a revision
+        # without pm.is_round would silently probe lattice cells off a
+        # disc bed — the exact hazard the mask exists to prevent. No
+        # getattr(..., False) default at the use site.
+        if not hasattr(pm, 'is_round'):
+            raise self.printer.config_error(
+                "mask_mesh: bed_mesh internals changed: probe manager"
+                " lacks 'is_round' (round-bed guard unavailable)")
         self._hooks_ok = True
         if not self.enable:
             return
@@ -198,6 +220,12 @@ class MaskMesh:
                 self._gcmd = None
 
         def set_adaptive_wrapper(gcmd):
+            # record stock's INPUT separately from its verdict: ADAPTIVE=1
+            # can be DECLINED by stock itself (no exclude_object section,
+            # or zero objects yet — bed_mesh.py:453-462), and the fallback
+            # reason must not then tell the user to pass ADAPTIVE=1 they
+            # already passed (mask_mesh status must explain itself truthfully)
+            self._adaptive_requested = gcmd.get_int('ADAPTIVE', 0) != 0
             res = orig_set_adaptive(gcmd)
             self._adaptive = bool(res)
             return res
@@ -219,8 +247,20 @@ class MaskMesh:
 
         def start_probe_wrapper(*args, **kwargs):
             self._last_run = None
-            self._apply_mask(pm)
-            return orig_start_probe(*args, **kwargs)
+            # verbose console echo needs the CALIBRATE gcmd: update_config's
+            # gcmd is already cleared by its finally at this point, so '
+            # masked calibrate' / fallback lines reached only klippy.log
+            # despite the cfg comment promising console echo. Bind this
+            # call's gcmd for the masking phase, restore after.
+            gcmd = args[0] if args else kwargs.get('gcmd')
+            prev_gcmd = self._gcmd
+            if gcmd is not None:
+                self._gcmd = gcmd
+            try:
+                self._apply_mask(pm)
+                return orig_start_probe(*args, **kwargs)
+            finally:
+                self._gcmd = prev_gcmd
 
         # bed_mesh wires probe_finalize into ProbePointsHelper as a BOUND
         # method at config init — patching bmc.probe_finalize is invisible
@@ -302,10 +342,17 @@ class MaskMesh:
             if not self.enable:
                 reason = "mask_enable is False (stock meshing)"
             elif not self._adaptive:
-                reason = "calibrate ran non-adaptive (pass ADAPTIVE=1 to mask)"
+                if self._adaptive_requested:
+                    reason = ("ADAPTIVE requested but stock declined "
+                              "adaptive meshing")
+                else:
+                    reason = "calibrate ran non-adaptive (pass ADAPTIVE=1 to mask)"
             else:
                 reason = "no object polygons available"
-            self._last_run = {'masked': False, 'kept': 0,
+            # full-grid fallback: stock probes EVERY cell, so 'kept' is the
+            # real probed count — kept=0 read as 'probed nothing' (README
+            # law: kept = cells actually probed)
+            self._last_run = {'masked': False, 'kept': len(base),
                               'total': len(base), 'reason': reason}
             return
         if self._scan_method:
@@ -317,7 +364,7 @@ class MaskMesh:
         if pm.substitutes:
             self._disable("faulty regions configured", total=len(base))
             return
-        if getattr(pm, 'is_round', False):
+        if pm.is_round:
             self._disable("round bed (lattice is not a full rectangle;"
                           " cells could be probed off-bed)", total=len(base))
             return
