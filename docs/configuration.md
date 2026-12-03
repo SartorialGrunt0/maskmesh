@@ -2,13 +2,14 @@
 
 ## `[mask_mesh]` settings
 
-Set these in `maskmesh/mask_mesh_settings.cfg` (installed by
-`install.sh`, included from `printer.cfg` inside the managed marker block).
+Set these in `maskmesh/mask_mesh_settings.cfg` (installed by `install.sh`;
+add the include to `printer.cfg` yourself, above the SAVE_CONFIG block:
+`[include maskmesh/mask_mesh_settings.cfg]`).
 This file is yours to edit — an edited copy is kept on upgrade.
 
 | key | default | meaning |
 |---|---|---|
-| `mask_enable` | `True` in the shipped file (`False` in code) | master switch. `False` ⇒ the macro also stops injecting `ADAPTIVE=1`, so calibrates are stock full-bed meshing. |
+| `mask_enable` | `True` in the shipped file (`False` in code) | master switch. `False` ⇒ masking never engages: `BED_MESH_CALIBRATE ADAPTIVE=1` runs stock adaptive, a bare calibrate runs stock full-bed meshing. |
 | `mask_margin` | unset = **derived** | pin a fixed dilation around the polygons in mm (disables the automatic rule). |
 | `mask_margin_factor` | `0.5` | derived margin = `factor × d`, where `d` is the larger adapted probe spacing of this calibrate. |
 | `mask_margin_cap` | `25.0` | upper bound (mm) on the derived margin, so coarse lattices don't dilate into a near-full grid. |
@@ -77,7 +78,7 @@ Each records its reason, so `MASKMESH_STATUS` always explains itself:
 | situation | recorded reason |
 |---|---|
 | `mask_enable: False` | `mask_enable is False (stock meshing)` |
-| no `ADAPTIVE=1`, masking on | `calibrate ran non-adaptive (no ADAPTIVE=1)` |
+| no `ADAPTIVE=1`, masking on | `calibrate ran non-adaptive (pass ADAPTIVE=1 to mask)` |
 | no polygons anywhere | `no object polygons available` |
 | `METHOD=rapid_scan` | `rapid_scan method active` |
 | `METHOD=manual` | `manual probe method` |

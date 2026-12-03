@@ -302,7 +302,7 @@ class MaskMesh:
             if not self.enable:
                 reason = "mask_enable is False (stock meshing)"
             elif not self._adaptive:
-                reason = "calibrate ran non-adaptive (no ADAPTIVE=1)"
+                reason = "calibrate ran non-adaptive (pass ADAPTIVE=1 to mask)"
             else:
                 reason = "no object polygons available"
             self._last_run = {'masked': False, 'kept': 0,

@@ -8,8 +8,9 @@
    "exclude objects" setups already have it.
 2. **Your slicer emits `EXCLUDE_OBJECT_DEFINE` lines.** OrcaSlicer: the
    "send exclude objects with G-code" print setting. Cura emits them by default.
-   Nothing else about the slicer needs to change — masking engages on an
-   ordinary adaptive `BED_MESH_CALIBRATE`.
+   Nothing else about the slicer needs to change — masking engages on a call
+   with an explicit `ADAPTIVE=1` (`BED_MESH_CALIBRATE ADAPTIVE=1`); a bare
+   `BED_MESH_CALIBRATE` is stock full-bed meshing.
 3. **No other `BED_MESH_CALIBRATE` renamer.** KAMP's `Adaptive_Meshing` renames
    the same command; klipper honours one rename per command, so the two
    macros collide (silently last-loaded-wins in some layouts, startup error in
@@ -62,39 +63,43 @@ unusual, pass the flags — the installer aborts with a clear message when
 | `<klipper>/klippy/extras/mask_mesh.py` | the `[mask_mesh]` extra |
 | `<klipper>/klippy/extras/mask_geometry.py` | the pure-geometry module it imports |
 | `<config>/maskmesh/mask_mesh_settings.cfg` | `[mask_mesh]` settings + `BED_MESH_CALIBRATE` wrapper macro |
-| `<config>/printer.cfg` | one include line, inside a marker block |
 
-The include block sits **above** the `#*# ...` SAVE_CONFIG autosave header,
-between the literal `# BEGIN-MASKMESH-INSTALL` and `# END-MASKMESH-INSTALL`
-lines. This is not cosmetic: an
-include appended at the end of `printer.cfg` sits below that header, and klipper
-then treats everything after the header as "modifications", **silently discarding
-every saved value** — probe `z_offset`, profiles, PID tuning.
+`printer.cfg` is **never edited**. After installing, add the include
+yourself:
 
-* Every run that edits `printer.cfg` first writes a timestamped
-  `printer.cfg.maskmesh-bak.*`.
-* The block is idempotent: re-running upgrades files and keeps exactly one
-  managed include.
+```ini
+[include maskmesh/mask_mesh_settings.cfg]
+```
+
+The installer prints that line, and says so when the include is already
+present in your load tree. It must sit **above** the `#*# ...` SAVE_CONFIG
+autosave header — an include below that header makes klipper treat it as a
+modification after the block and **silently discard every saved value**
+(probe `z_offset`, profiles, PID tuning). When the include is present but
+below the header, install warns and leaves the file alone.
+
+* Re-running upgrades files in place and keeps exactly one copy of each.
 * A `maskmesh/mask_mesh_settings.cfg` you have edited is **kept** (a backup is
   taken; use `--force-config` to replace it). Unedited files are overwritten on
   upgrade.
-* Rewrites go through a temp copy and `cat >`, so mode and symlinks survive.
 
 ## It aborts before writing anything when
 
-* a previous marker block is malformed or duplicated (an unterminated `sed`
-  range would silently delete to EOF — a `BEGIN`/`END` pair is proven first);
-* `printer.cfg` is CRLF (line-based surgery on mixed endings is refused);
 * another `BED_MESH_CALIBRATE` renamer is active in the resolved include tree;
 * a required `bed_mesh` seam signature is missing (checked against your
   klipper checkout);
-* `[exclude_object]` is absent from the config tree while masking is enabled;
 * you are running as root.
 
-Uninstall removes only the managed block and the installed files, and keeps
-the `.maskmesh-bak.*` backups it made. Klipper startup re-verifies the seams for
-real, so a version drift that appears after install is a startup error, not a
-mysteriously worse mesh.
+It **warns** (and continues) when `[exclude_object]` is absent from the config
+tree while masking is enabled, and when the include sits below the
+SAVE_CONFIG header.
+
+Uninstall removes the installed files and keeps the `.maskmesh-bak.*` backups
+it made. It never touches `printer.cfg`; when the include is still in your
+load tree it prints the files that carry it — remove the line yourself, or
+klipper refuses to start once the included file is gone. Klipper startup
+re-verifies the seams for real, so a version drift that appears after install
+is a startup error, not a mysteriously worse mesh.
 
 ## Verifying a fresh install
 
@@ -115,9 +120,9 @@ means masking chose a full-grid fallback — the reason tells you which, and
 ## Opting out without uninstalling
 
 Set `mask_enable: False` in `maskmesh/mask_mesh_settings.cfg` and
-`FIRMWARE_RESTART`. With masking disabled the wrapper macro also stops
-injecting `ADAPTIVE=1`, so calibrates run stock full-bed meshing exactly — the
-promise is pinned by a test, not by prose.
+`FIRMWARE_RESTART`. With masking disabled, `BED_MESH_CALIBRATE ADAPTIVE=1` runs
+stock adaptive meshing and a bare `BED_MESH_CALIBRATE` runs stock full-bed
+meshing — the opt-out is pinned by a test, not by prose.
 
 ## Troubleshooting chain
 
