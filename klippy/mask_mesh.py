@@ -304,13 +304,15 @@ class MaskMesh:
         if self.verbose and self._gcmd is not None:
             self._gcmd.respond_info("mask_mesh: " + msg)
 
-    def _disable(self, reason, total=0, kept=0):
+    def _disable(self, reason, total=0, kept=None):
         # every full-grid fallback records WHY, and the REAL grid size,
-        # so MASKMESH_STATUS numbers match what was actually probed
-        # (round-2: kept=0/0 after a 49-probe fallback read like
-        # 'never calibrated'); a disabled run derives no margin.
-        self._last_run = {'masked': False, 'kept': kept, 'total': total,
-                          'reason': reason}
+        # with kept = cells actually probed — EVERY _disable path lets
+        # stock probe the whole grid, so the default is kept=total
+        # (round-2: kept=0/16 on a round bed read as 'probed nothing'
+        # and the <3-cell row contradicted its own 'full grid probed'
+        # reason); a disabled run derives no margin.
+        self._last_run = {'masked': False, 'kept': total if kept is None
+                          else kept, 'total': total, 'reason': reason}
         self._last_margin = None
         self._respond(reason + " — masking disabled")
 
@@ -354,6 +356,14 @@ class MaskMesh:
             # law: kept = cells actually probed)
             self._last_run = {'masked': False, 'kept': len(base),
                               'total': len(base), 'reason': reason}
+            # round-2 F3: this path was fully silent while installation.md
+            # promises 'grep mask_mesh klippy.log gives the detail' —
+            # _disable's reasons reach the log via _respond, mirror that:
+            # always log; console echo only under verbose (start_probe_wrapper
+            # has bound _gcmd by now, so the echo has a home)
+            logging.info("mask_mesh: " + reason)
+            if self.verbose:
+                self._respond(reason)
             return
         if self._scan_method:
             self._disable("rapid_scan method active", total=len(base))
@@ -404,9 +414,9 @@ class MaskMesh:
             # update_probe_points(min_points=3) would fail the whole
             # calibrate with a config error — degrade to full grid,
             # loudly, instead
-            self._disable("kept %d cells (<3) after margin growth —"
-                          " full grid probed" % len(path or []),
-                          total=len(base), kept=len(path or []))
+            self._disable("mask selected %d cells (<3) after margin growth —"
+                          " full grid probed, every cell measured" % len(path or []),
+                          total=len(base))
             return
         plan = mg.build_fill_plan(base, membership, path, xs, ys)
         if len(plan['path']) == len(base):
