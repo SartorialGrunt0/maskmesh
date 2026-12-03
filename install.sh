@@ -194,10 +194,14 @@ if [[ "$ACTION" == uninstall ]]; then
                 echo "note: leaving your tuned settings file in place instead of deleting it"
             fi
         fi
-        # old uninstall backups landed INSIDE $CFG: move them out so the
-        # dir can be removed and 'left in place' never blames files
-        # install itself wrote (round-2 A-F1)
-        for bakf in "$CFG"/maskmesh-settings.cfg.maskmesh-bak.*; do
+        # backups land INSIDE $CFG on the OLD upgrade path (backup_cfg wrote
+        # mask_mesh_settings.cfg.maskmesh-bak.<ts> there; later uninstall
+        # versions write the hyphen name to $CONFIG_DIR): move EVERY
+        # *.maskmesh-bak.* file out so the dir can be removed and
+        # 'left in place' never blames files install itself wrote
+        # (round-2 A-F1; final-check NEW-1: hyphen-only glob missed the
+        # real upgrade-path name — nothing historical wrote it inside)
+        for bakf in "$CFG"/*.maskmesh-bak.*; do
             [[ -e "$bakf" ]] || continue
             mv "$bakf" "$CONFIG_DIR/$(basename "$bakf")" 2>/dev/null || true
         done
