@@ -1,0 +1,90 @@
+# Configuration
+
+## `[mask_mesh]` settings
+
+Set these in `maskmesh/mask_mesh_settings.cfg` (installed by
+`install.sh`, included from `printer.cfg` inside the managed marker block).
+This file is yours to edit — an edited copy is kept on upgrade.
+
+| key | default | meaning |
+|---|---|---|
+| `mask_enable` | `True` in the shipped file (`False` in code) | master switch. `False` ⇒ the macro also stops injecting `ADAPTIVE=1`, so calibrates are stock full-bed meshing. |
+| `mask_margin` | unset = **derived** | pin a fixed dilation around the polygons in mm (disables the automatic rule). |
+| `mask_margin_factor` | `0.5` | derived margin = `factor × d`, where `d` is the larger adapted probe spacing of this calibrate. |
+| `mask_margin_cap` | `25.0` | upper bound (mm) on the derived margin, so coarse lattices don't dilate into a near-full grid. |
+| `verbose` | `True` | echo calibrate diagnostics into the console/gcode response, not only `klippy.log`. |
+
+The margin is the only knob that changes *what* gets probed; the derivation is
+explained in [how-it-works](how-it-works.md) and its cost in
+[trade-offs](trade-offs.md).
+
+Stock's own `adaptive_margin` is a **different** knob (stock default `0`,
+dilation of the adaptive bounding box) and does not control the mask.
+
+## Commands
+
+### `MASKMESH_STATUS`
+
+Always safe, and the right first command after a restart:
+
+```
+mask_mesh: hooks armed=True enable=True margin=auto (factor 0.50 cap 25.0, derived 19.17 on last masked run)
+klipper=fe4eb8659a known_good=True
+last calibrate: masked=True kept=8/49
+```
+
+`known_good` is the warranty flag for an untested klipper revision; the
+`— <reason>` suffix on the last line appears whenever masking fell back to the
+full grid, and `kept/total` are the real grid numbers of that calibrate.
+
+### `MASKMESH_SET`
+
+Manually feed polygons, bypassing `[exclude_object]` — one JSON list of
+rings, each ring at least three `[x, y]` points:
+
+```
+MASKMESH_SET POLYGONS='[[[10.0,10.0],[40.0,10.0],[40.0,40.0]]]'
+BED_MESH_CALIBRATE ADAPTIVE=1
+```
+
+Semantics worth knowing:
+
+* Polygons are **consumed once**: the next calibrate re-reads live
+  `exclude_object` state, and the shipped wrapper macro's own `MASKMESH_SET`
+  line overwrites hand-set polygons by design. So test through the production
+  macro path (`EXCLUDE_OBJECT_DEFINE ...` + plain `BED_MESH_CALIBRATE`), not
+  by hand-setting, unless you know why.
+* Live `[exclude_object]` objects take precedence; an *empty* live list falls
+  back to explicit `MASKMESH_SET` polygons rather than shadowing them.
+* When both masking input sources are absent, the calibrate records
+  `no object polygons available`.
+
+## Status template fields
+
+For dashboards and Jinja (`printer.mask_mesh`), from `get_status`:
+
+| field | notes |
+|---|---|
+| `enable` | the switch as loaded |
+| `masked`, `kept`, `total`, `reason` | the **last completed** calibrate; `reason` set only on a full-grid fallback |
+| `margin` | last masked run's effective margin, else the configured fixed value; `None` = never masked and auto mode |
+| `margin_auto` | `True` when no fixed `mask_margin` is pinned |
+
+## Which calibrates do **not** get masked
+
+Each records its reason, so `MASKMESH_STATUS` always explains itself:
+
+| situation | recorded reason |
+|---|---|
+| `mask_enable: False` | `mask_enable is False (stock meshing)` |
+| no `ADAPTIVE=1`, masking on | `calibrate ran non-adaptive (no ADAPTIVE=1)` |
+| no polygons anywhere | `no object polygons available` |
+| `METHOD=rapid_scan` | `rapid_scan method active` |
+| `METHOD=manual` | `manual probe method` |
+| `faulty_zones` configured | `faulty regions configured` |
+| round bed (`mesh_radius`) | `round bed (lattice is not a full rectangle; cells could be probed off-bed)` |
+| lattice under 4 points | `grid too small` |
+| polygons all outside the mesh area | `all polygons outside the mesh area (stale defines or bad coords?)` |
+| fewer than 3 cells kept after margin growth | `kept N cells (<3) after margin growth — full grid probed` |
+| mask keeps every cell | `mask kept every lattice cell` |
+| probed count ≠ plan | `finalize length mismatch — raw passthrough to stock` |
