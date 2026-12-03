@@ -20,7 +20,7 @@
 
 ```bash
 python -m pytest tests/ -q        # 85: geometry + klippy-layer + macro-render pins
-bash tests/install_battery.sh     # 69 checks, PASS=69 FAIL=0
+bash tests/install_battery.sh     # 70 checks, PASS=*** FAIL=0
 ```
 
 CI (`.github/workflows/ci.yml`) runs both on every push and PR; it installs
