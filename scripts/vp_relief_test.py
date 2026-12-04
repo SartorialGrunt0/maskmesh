@@ -261,16 +261,53 @@ def main():
             "G1 Z0.4 F600\n"
             "G1 X70 Y30 F3000\nG1 X70 Y270 E2 F1200\n"
             "G1 X230 Y30 F3000\nG1 X230 Y270 E3 F1200\n"
-            ";LAYER_CHANGE\nG1 Z5\n" % json.dumps([bridge_rect]))
+            ";LAYER_CHANGE\nG1 Z5\n" % json.dumps(
+                bridge_rect, separators=(",", "")))
         tmp = os.path.join(tempfile.gettempdir(), "vp_bridge.gcode")
         open(tmp, "w").write(gcode)
+        # THIS rig's klipper resolves [virtual_sdcard] path to the
+        # CONFIG DIR ITSELF (klippy.log config dump; incident
+        # 2026-12-04: printer_data/gcodes and config/gcodes were both
+        # invisible -> silent standby / files_by_lower KeyError)
         subprocess.run(["sg", "docker", "-c",
                         "docker cp '%s' virtual-printer:/home/printer/"
-                        "printer_data/gcodes/vp_bridge.gcode" % tmp],
+                        "printer_data/config/vp_bridge.gcode" % tmp],
                        capture_output=True, text=True, timeout=60)
         run("EXCLUDE_OBJECT RESET=1")     # arm-2 defines must not linger
-        run_detached("SDCARD_PRINT_FILE FILENAME=vp_bridge.gcode",
-                     "Mesh Bed Leveling Complete")
+
+        def log_hits():
+            r = subprocess.run(
+                ["sg", "docker", "-c",
+                 "docker exec virtual-printer grep -ac "
+                 "'Mesh Bed Leveling Complete' "
+                 "/home/printer/printer_data/logs/klippy.log"],
+                capture_output=True, text=True, timeout=30)
+            return int(r.stdout.strip() or 0)
+
+        base3 = log_hits()
+        # Popen, not run(): vpctl's sync wait dies before the print does
+        subprocess.Popen([sys.executable, VP, "run",
+                          "SDCARD_PRINT_FILE FILENAME=vp_bridge.gcode"],
+                         stdout=subprocess.DEVNULL,
+                         stderr=subprocess.STDOUT)
+        # fail EARLY if the print never engaged (standby means the
+        # command was rejected; waiting for calibrate would time out dark)
+        t0 = time.time()
+        pst = None
+        while time.time() - t0 < 30:
+            with urllib.request.urlopen(
+                    "http://localhost:7125/printer/objects/query"
+                    "?print_stats") as r:
+                pst = json.load(r)["result"]["status"]["print_stats"]["state"]
+            if pst == "printing":
+                break
+            time.sleep(1)
+        assert pst == "printing", f"SD print never started (state {pst})"
+        t0 = time.time()
+        while log_hits() <= base3:
+            assert time.time() - t0 < 600, "calibrate inside print"
+            assert wait_ready(2), "calibrate inside print -> shutdown"
+            time.sleep(5)
         pst = None
         t0 = time.time()
         while time.time() - t0 < 120:
