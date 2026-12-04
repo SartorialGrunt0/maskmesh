@@ -44,6 +44,12 @@ class FirstLayerError(Exception):
     """Layer-1 geometry could not be established (fail loud, fall back)."""
 
 
+try:
+    from . import mask_geometry as mg
+except ImportError:      # standalone import (tests, scripts/, no klippy pkg)
+    import mask_geometry as mg
+
+
 def _fields(tokens):
     """Map gcode letter fields to floats; non-numeric tails tolerated."""
     out = {}
@@ -345,3 +351,57 @@ def island_bboxes(island_list, grid_xs, grid_ys):
         rows = [ys[clamp(r, len(ys))] for r, _ in comp]
         boxes.append((min(cols), min(rows), max(cols), max(rows)))
     return boxes
+
+
+def derived_masks(gx, gy, segs, polys, margin):
+    """The shipped four-mode derivation (shared by the corpus
+    instrument and the klippy extra — one truth table, no dual path).
+
+    Footprint kept = raster cell OR any extrusion segment within margin
+    of the lattice point (cells = exact territory at margin 0; margin is
+    dilation, mirroring build_membership's polygon-margin semantics).
+    Hybrid = footprint ∧ polygon — the menu ruling (2026-12-04): the AND
+    runs on occupancy cells, island boxes are a diagnostic mode.
+
+    Returns (footprint_mem, hybrid_mem, info) where mem grids follow
+    build_membership's [row][col] shape and info carries: `bbox_mem`
+    (island-box membership — a menu mode since 2026-12-04: kept iff any
+    island box expanded by margin covers the point), islands, island
+    bboxes, raster cell count, `outside` (contact cells with no
+    projection coverage — the containment-guard evidence per Q1), and
+    cond_* (min kept over traversed rows/cols: the fill-conditioning
+    number for the ship gate)."""
+    cells = rasterize(segs, gx, gy)
+    isl = islands(cells)
+    boxes = island_bboxes(isl, gx, gy)
+    n_out = 0
+    for r, c in cells:
+        x, y = gx[c], gy[r]
+        if (not any(mg.point_in_polygon(x, y, p) for p in polys)
+                and mg.dist_to_polygons(x, y, polys) > margin):
+            n_out += 1
+    footprint_mem = [[((r, c) in cells or margin > 0.0
+                       and any(mg._seg_dist(x, y, s[0], s[1], s[2], s[3])
+                               <= margin for s in segs))
+                      for c, x in enumerate(gx)] for r, y in enumerate(gy)]
+    poly_mem = mg.build_membership(gx, gy, polys, margin)
+    hybrid_mem = [[footprint_mem[r][c] and poly_mem[r][c]
+                    for c in range(len(gx))] for r in range(len(gy))]
+    bbox_mem = [[any(b[0] - margin <= x <= b[2] + margin
+                     and b[1] - margin <= y <= b[3] + margin
+                     for b in boxes)
+                 for x in gx] for y in gy]
+    info = {"islands": len(isl), "boxes": boxes, "cells": len(cells),
+            "outside": n_out, "bbox_mem": bbox_mem,
+            "cond_footprint": _conditioning(footprint_mem),
+            "cond_hybrid": _conditioning(hybrid_mem),
+            "cond_bbox": _conditioning(bbox_mem)}
+    return footprint_mem, hybrid_mem, info
+
+
+def _conditioning(mem):
+    """Min kept count over TRAVERSED rows/cols (rows/cols with >=1 kept
+    cell); 2-D kept sets with a 1 anywhere lean on 2-D IDW there."""
+    rows = [sum(row) for row in mem if sum(row)]
+    cols = [sum(col) for col in zip(*mem) if sum(col)]
+    return min(rows + cols) if rows and cols else 0
