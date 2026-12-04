@@ -7,7 +7,11 @@ Sets an analytic XY-plane bed surface (simulator probe switch), then:
   2. masked calibrate with two corner objects -> FITTED ON PROBED CELLS
      ONLY must still match the surface gradients (placement under
      masking), probed cells must sit near that fit, interpolated cells
-     within IDW-tolerance of it.
+     within IDW-tolerance of it;
+  3. object_source=footprint bridge arm -> a self-printing file with two
+     leg islands calibrates mid-print; the mask must keep exactly the
+     cells predicted by the SAME first_layer.derived_masks the klippy
+     extra runs, and the status must tell the true source.
 
 Absolute heights carry simulator trigger-timing bias (measured
 0.00-0.11 mm, serpentine-parity pattern) — gradients are the honest
@@ -21,6 +25,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import mask_geometry as mg  # noqa: E402
+import first_layer as fl  # noqa: E402
 
 VP = "/home/clifgall/virtual-printer/vpctl.py"
 SURFACE = "x/400+y/800-0.355"
@@ -226,6 +231,92 @@ def main():
             cx = sum(wv*px for wv, px in zip(w, pxs))/sw
             cy = sum(wv*py for wv, py in zip(w, pys))/sw
             bound_i = max(bound_i, abs(cx-xs[i])*gx + abs(cy-ys[j])*gy)
+    # --- 3. object_source bridge arm (plan Phase 1 Task 1.5): a
+    #        two-leg bridge whose PROJECTION spans the whole bed. The
+    #        polygon source masks nothing here (shadow = lattice); the
+    #        footprint source must keep exactly the leg columns. The
+    #        expectation is computed by the same first_layer.derived_masks
+    #        the klippy extra runs — never hardcoded.
+    import tempfile
+    import time
+    cfg_path = os.path.expanduser(
+        "~/virtual-printer/printer_data/config/maskmesh/"
+        "mask_mesh_settings.cfg")
+    cfg_txt = open(cfg_path).read()
+    assert "#object_source" in cfg_txt, "shipped line missing (dark-ship)"
+    open(cfg_path, "w").write(
+        cfg_txt.replace("#object_source: hybrid", "object_source: footprint"))
+    subprocess.run([sys.executable, VP, "restart"], capture_output=True,
+                   timeout=180)
+    assert wait_ready(), "restart after object_source edit"
+
+    bridge_rect = [[30, 30], [270, 30], [270, 270], [30, 270]]
+    bridge_segs = [(70.0, 30.0, 70.0, 270.0), (230.0, 30.0, 230.0, 270.0)]
+    gcode = (
+        ";LAYER_CHANGE\n"
+        "EXCLUDE_OBJECT_DEFINE NAME=bridge POLYGON=%s\n"
+        "BED_MESH_CALIBRATE ADAPTIVE=1\n"
+        "G1 Z0.4 F600\n"
+        "G1 X70 Y30 F3000\nG1 X70 Y270 E2 F1200\n"
+        "G1 X230 Y30 F3000\nG1 X230 Y270 E3 F1200\n"
+        ";LAYER_CHANGE\nG1 Z5\n" % json.dumps([bridge_rect]))
+    tmp = os.path.join(tempfile.gettempdir(), "vp_bridge.gcode")
+    open(tmp, "w").write(gcode)
+    subprocess.run(["sg", "docker", "-c",
+                    "docker cp '%s' virtual-printer:/home/printer/"
+                    "printer_data/gcodes/vp_bridge.gcode" % tmp],
+                   capture_output=True, text=True, timeout=60)
+    run("EXCLUDE_OBJECT RESET=1")     # arm-2 defines must not linger
+    run_detached("SDCARD_PRINT_FILE FILENAME=vp_bridge.gcode",
+                 "Mesh Bed Leveling Complete")
+    pst = None
+    t0 = time.time()
+    while time.time() - t0 < 120:
+        with urllib.request.urlopen(
+                "http://localhost:7125/printer/print-stats") as r:
+            pst = json.load(r)["result"]["status"]["print_stats"]["state"]
+        if pst in ("idle", "complete"):
+            break
+        time.sleep(2)
+    assert pst == "idle", f"bridge file did not finish (state {pst})"
+
+    with urllib.request.urlopen(
+            "http://localhost:7125/printer/objects/query?mask_mesh") as r:
+        mmst = json.load(r)["result"]["status"]["mask_mesh"]
+    assert mmst.get('masked') and mmst.get('source') == 'footprint', mmst
+
+    st3 = bed_status()
+    m3, xs3, ys3 = lattice(st3)
+    nr3, nc3 = len(ys3), len(xs3)
+    assert (nr3, nc3) == (nr0, nc0), "bridge lattice differs from baseline"
+    margin3 = mg.derive_margin(xs3, ys3, MARGIN_FACTOR, MARGIN_CAP)
+    fp3, _, info3 = fl.derived_masks(xs3, ys3, bridge_segs, [bridge_rect],
+                                     margin3)
+    pred = {(r, c) for r in range(nr3) for c in range(nc3) if fp3[r][c]}
+    assert info3["islands"] == 2, info3
+    ok3 = mmst["kept"] == len(pred)
+    print(f"footprint arm: kept={mmst['kept']} predicted={len(pred)} "
+          f"islands={info3['islands']}")
+    worst3 = max(abs(m3[r][c] - (xs3[c] / 400 + ys3[r] / 800 - 0.355))
+                 for (r, c) in pred)
+    ok3 &= worst3 <= PROBE_TOL
+    print(f"footprint arm: probed max dev vs surface {worst3:.4f} "
+          f"(tol {PROBE_TOL})")
+    log = subprocess.run(
+        ["sg", "docker", "-c",
+         "docker exec virtual-printer grep -c 'source=footprint islands=2' "
+         "/home/printer/printer_data/logs/klippy.log"],
+        capture_output=True, text=True, timeout=30)
+    ok3 &= int(log.stdout.strip() or 0) >= 1
+    print(f"klippy.log echoes source/islands: {(log.stdout or '').strip()}")
+
+    # restore the shipped (commented, dark) setting and klippy state
+    open(cfg_path, "w").write(cfg_txt)
+    subprocess.run([sys.executable, VP, "restart"], capture_output=True,
+                   timeout=180)
+    assert wait_ready(), "restore restart failed"
+    ok &= ok3
+
     ok &= worst_p <= PROBE_TOL
     ok &= worst_i <= bound_i + PROBE_TOL
     print(f"probed      max dev vs surface: {worst_p:.4f} (tol {PROBE_TOL})")

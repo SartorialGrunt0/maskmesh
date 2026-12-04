@@ -211,7 +211,7 @@ if [[ "$ACTION" == uninstall ]]; then
             echo "note: left $CFG in place (uninstall never removes files it did not install)"
         fi
     fi
-    rm -f "$B/mask_mesh.py" "$B/mask_geometry.py"
+    rm -f "$B/mask_mesh.py" "$B/mask_geometry.py" "$B/first_layer.py"
     # a literal include left dangling by a PARTIAL earlier uninstall never
     # tripped the include_present note (it resolves via the file, which is
     # gone) — klipper refuses to start with it; say so (round-2 A-F6).
@@ -244,6 +244,7 @@ python3 -c 'import ast, sys
 for f in sys.argv[1:]:
     ast.parse(open(f).read(), filename=f)' \
     "$REPO/klippy/mask_mesh.py" "$REPO/mask_geometry.py" \
+    "$REPO/first_layer.py" \
     || die "syntax check failed — repo copy is broken"
 
 # exclude_object must exist somewhere in the (flat) config includes:
@@ -268,6 +269,7 @@ renamer_check
 
 install -D -m 0644 "$REPO/klippy/mask_mesh.py" "$B/mask_mesh.py"
 install -D -m 0644 "$REPO/mask_geometry.py" "$B/mask_geometry.py"
+install -D -m 0644 "$REPO/first_layer.py" "$B/first_layer.py"
 
 # never clobber user tuning: keep a differing settings file unless asked
 if [[ -f "$CFG/mask_mesh_settings.cfg" ]] \
@@ -290,6 +292,7 @@ fi
 echo "installed:"
 echo "  $B/mask_mesh.py"
 echo "  $B/mask_geometry.py"
+echo "  $B/first_layer.py"
 echo "  $CFG/mask_mesh_settings.cfg"
 
 if include_present; then
