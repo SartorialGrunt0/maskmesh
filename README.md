@@ -71,20 +71,20 @@ Remove `[include maskmesh/mask_mesh_settings.cfg]` after uninstalling.
 > **Note:** For ease of use and understanding, all MaskMesh configuration is contained inside of `mask_mesh_settings.cfg`. Any change you wish to make to masking specifically can be found here, and takes effect on a firmware restart.
 
 - Masking:
-  - `mask_enable:` The master switch, set to `True` in the shipped file. Set it to `False` and every calibrate runs the stock full-bed mesh, hooks armed or not — the quickest way to A/B MaskMesh against stock on one machine. Set it to `False` rather than deleting or commenting the line: a missing setting also means disabled, but silently, and re-enabling later means remembering where the line belonged.
-- Object source — which rule decides whether a lattice cell touches the print:
-  - `object_source:` Shipped commented out, which means `polygon`: the calibrate keeps cells inside the slicer's object polygons — what MaskMesh has always done. Uncomment and choose one of:
-    - `polygon` — the slicer's word: cell contact = inside an `EXCLUDE_OBJECT_DEFINE` projection. Works on any file the slicer annotates.
-    - `footprint` — the plastic's word: cells the layer-1 extrusion actually crossed, parsed from the file being printed. Sheds probes the projection only implies (bridges, overhangs, tapered parts) and sees contact the projection doesn't (brims); needs a loaded print file.
-    - `island-bbox` — footprint's coarse form: one rectangle per connected contact chunk, so coverage comes back boxy. Mostly diagnostics; can equal stock on long diagonal parts.
-    - `hybrid` — footprint AND polygon: a cell is probed only when both rules agree. The derived modes' coverage claim bounded by the projection; on files with clean annotations it matches `footprint` cell-for-cell.
-    Any hiccup reading the first layer (unparsable file, nothing loaded) runs the `polygon` rule instead — a fallback can only add coverage, never lose it — and the status line says so: `source=polygon (fallback: no print file loaded)`.
-- Margin — a cell is probed if it is inside an object polygon or within the margin of an edge; cells beyond it are reconstructed from the probed ring (for the derived sources, the same margin dilates the measured contact):
-  - `mask_margin_factor:` The auto margin as a fraction of one adapted probe spacing, so the ring widens and narrows with mesh density automatically. By default this value is `0.5`. Raise it for a wider probed ring (more probes, closer to stock behavior); lower it to spend fewer probe points.
-  - `mask_margin_cap:` The ceiling, in millimeters, on that auto margin. By default this value is `25.0`. It only binds on coarse lattices, where half a probe spacing would otherwise reach far across empty bed; raise it if you want the wider ring probed there anyway.
-  - `mask_margin:` Shipped commented out. Uncomment it to pin a fixed distance in millimeters, which bypasses the auto rule (and its cap) entirely — useful when you want the exact behavior of a fixed-mm adaptive margin.
-  - `verbose:` By default `True`: each calibrate echoes what the mask actually did (kept count, margin used, fallback reason) to the console. Set to `False` to keep the console clean; `MASKMESH_STATUS` still reports the same facts on demand.
-- Do not edit the `BED_MESH_CALIBRATE` macro at the bottom of the file. It is the pass-through that captures the live object polygons from `[exclude_object]` and hands the call to stock meshing; removing or editing it disables masking no matter what the settings above say.
+  - `mask_enable:` The master switch, shipped `True`. Set it to `False` and every calibrate runs the stock full-bed mesh — the quickest way to A/B MaskMesh against stock.
+- Object source — which rule decides whether a probe point touches your print:
+  - `object_source:` Commented out in the shipped file, which means `polygon` (what MaskMesh has always done). Uncomment to choose one of the four below.
+    - `polygon` — Probes inside the shapes your slicer drew. Works on any annotated file.
+    - `footprint` — Probes where the plastic actually lay on layer 1. Saves the most probes on bridges, overhangs, and tapered parts; only while printing a file.
+    - `island-bbox` — One rectangle per connected blob of contact. Boxier coverage, useful mostly for diagnostics; can match stock on long diagonal parts.
+    - `hybrid` — Probes where both rules agree. Fewest probes that never leave the slicer's shapes; matches `footprint` on cleanly annotated files.
+    If the first layer can't be read, the calibrate runs `polygon` instead and says why in the status line (`source=polygon (fallback: ...)`). Fallbacks only add probes, never drop them.
+- Margin — cells near an object's edge get probed too; everything else is reconstructed from them:
+  - `mask_margin_factor:` How wide that extra ring is, as a fraction of probe spacing. By default this value is `0.5`; raise it for more probes, lower it for fewer.
+  - `mask_margin_cap:` The ring's ceiling, in millimeters. By default this value is `25.0`, so a coarse mesh doesn't probe far across empty bed.
+  - `mask_margin:` Shipped commented out; uncomment to pin a fixed ring distance and bypass the auto rule (and its cap) entirely.
+  - `verbose:` By default `True`: each calibrate echoes what it kept to the console. `MASKMESH_STATUS` reports the same facts on demand either way.
+- Do not edit the `BED_MESH_CALIBRATE` macro at the bottom of the file — it is what hands the live object shapes to meshing, and removing it disables masking no matter what the settings above say.
 
 ## Is it working?
 
