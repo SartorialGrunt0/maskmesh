@@ -65,6 +65,19 @@ sudo -u klipper ./install.sh uninstall
 
 Remove `[include maskmesh/mask_mesh_settings.cfg]` after uninstalling.
 
+## How to use `mask_mesh_settings.cfg`
+
+> **Note:** For ease of use and understanding, all MaskMesh configuration is contained inside of `mask_mesh_settings.cfg`. Any change you wish to make to masking specifically can be found here, and takes effect on a firmware restart.
+
+- Masking:
+  - `mask_enable:` The master switch, set to `True` in the shipped file. Set it to `False` and every calibrate runs the stock full-bed mesh, hooks armed or not — the quickest way to A/B MaskMesh against stock on one machine. Set it to `False` rather than deleting or commenting the line: a missing setting also means disabled, but silently, and re-enabling later means remembering where the line belonged.
+- Margin — a cell is probed if it is inside an object polygon or within the margin of an edge; cells beyond it are reconstructed from the probed ring:
+  - `mask_margin_factor:` The auto margin as a fraction of one adapted probe spacing, so the ring widens and narrows with mesh density automatically. By default this value is `0.5`. Raise it for a wider probed ring (more probes, closer to stock behavior); lower it to spend fewer probe points.
+  - `mask_margin_cap:` The ceiling, in millimeters, on that auto margin. By default this value is `25.0`. It only binds on coarse lattices, where half a probe spacing would otherwise reach far across empty bed; raise it if you want the wider ring probed there anyway.
+  - `mask_margin:` Shipped commented out. Uncomment it to pin a fixed distance in millimeters, which bypasses the auto rule (and its cap) entirely — useful when you want the exact behavior of a fixed-mm adaptive margin.
+  - `verbose:` By default `True`: each calibrate echoes what the mask actually did (kept count, margin used, fallback reason) to the console. Set to `False` to keep the console clean; `MASKMESH_STATUS` still reports the same facts on demand.
+- Do not edit the `BED_MESH_CALIBRATE` macro at the bottom of the file. It is the pass-through that captures the live object polygons from `[exclude_object]` and hands the call to stock meshing; removing or editing it disables masking no matter what the settings above say.
+
 ## Is it working?
 
 Run `MASKMESH_STATUS` after a calibrate:
