@@ -8,8 +8,11 @@ import re
 import sys
 
 sys.path.insert(0, __file__.rsplit("/", 2)[0])
+from first_layer import (FirstLayerError, island_bboxes,  # noqa: E402
+                         islands, parse_first_layer, rasterize)
 from mask_geometry import (build_membership, derive_margin,  # noqa: E402
-                         ensure_min_coverage, plan_probe_path)
+                         dist_to_polygons, ensure_min_coverage,
+                         plan_probe_path, point_in_polygon)
 
 # Real OrcaSlicer inserts CENTER=x,y (and may insert other attrs) between
 # NAME and POLYGON; the synthetic corpus writes them adjacent. `.*?` covers
@@ -49,17 +52,62 @@ def lattice(amin, amax, cnt):
     return gx, gy
 
 
+def derived_masks(gx, gy, segs, polys, margin):
+    """Phase-0 instrument: island-bbox and hybrid memberships from the
+    layer-1 segments, plus gate evidence.
+
+    Returns (bbox_mem, hybrid_mem, info) where mem grids follow
+    build_membership's [row][col] shape and info carries: islands,
+    island bboxes, raster cell count, `outside` (contact cells with no
+    projection coverage — the containment-guard evidence per Q1), and
+    `cond` (min kept count over traversed rows/cols of each grid: the
+    fill-conditioning number for the ship gate)."""
+    cells = rasterize(segs, gx, gy)
+    isl = islands(cells)
+    boxes = island_bboxes(isl, gx, gy)
+    n_out = 0
+    for r, c in cells:
+        x, y = gx[c], gy[r]
+        if (not any(point_in_polygon(x, y, p) for p in polys)
+                and dist_to_polygons(x, y, polys) > margin):
+            n_out += 1
+    bbox_mem = [[any(b[0] - margin <= x <= b[2] + margin
+                     and b[1] - margin <= y <= b[3] + margin
+                     for b in boxes)
+                 for x in gx] for y in gy]
+    poly_mem = build_membership(gx, gy, polys, margin)
+    hybrid_mem = [[bbox_mem[r][c] and poly_mem[r][c] for c in range(len(gx))]
+                  for r in range(len(gy))]
+    info = {"islands": len(isl), "boxes": boxes, "cells": len(cells),
+            "outside": n_out,
+            "cond_bbox": _conditioning(bbox_mem),
+            "cond_hybrid": _conditioning(hybrid_mem)}
+    return bbox_mem, hybrid_mem, info
+
+
+def _conditioning(mem):
+    """Min kept count over TRAVERSED rows/cols (rows/cols with >=1 kept
+    cell); 2-D kept sets with a 1 anywhere lean on 2-D IDW there."""
+    rows = [sum(row) for row in mem if sum(row)]
+    cols = [sum(col) for col in zip(*mem) if sum(col)]
+    return min(rows + cols) if rows and cols else 0
+
+
 def main(paths, margin="auto", mesh_min=(30, 30), mesh_max=(270, 270),
-         count=(7, 7)):
+         count=(7, 7), object_source="polygon"):
     fixed = None if margin == "auto" else float(margin)
     full = count[0] * count[1]
     print(f"# lattice {count[0]}x{count[1]}, mesh "
           f"{mesh_min[0]:.0f},{mesh_min[1]:.0f}-{mesh_max[0]:.0f},"
           f"{mesh_max[1]:.0f}, margin "
           + (f"{margin:g} mm (fixed)" if margin != "auto"
-             else "auto (0.5 x adapted spacing, cap 25)"))
-    print(f"{'file':28} {'objs':4} {'stock-ad':>9} {'mask':>5}"
-          f"   savings vs stock-adaptive")
+             else "auto (0.5 x adapted spacing, cap 25)")
+          + f", object_source={object_source}")
+    hdr = (f"{'file':28} {'objs':4} {'stock-ad':>9} {'mask':>5}"
+           f"   savings vs stock-adaptive")
+    if object_source != "polygon":
+        hdr += f"  {'src':>5} {'savings':>8}"
+    print(hdr)
     for path in paths:
         objs = objects_from_gcode(path)
         if not objs:
@@ -85,9 +133,41 @@ def main(paths, margin="auto", mesh_min=(30, 30), mesh_max=(270, 270),
                 kept = cnt[0] * cnt[1]      # full-grid fallback
         ad = cnt[0] * cnt[1]
         name = path.split("/")[-1]
-        print(f"{name:28} {len(objs):<4} {ad:>9} {kept:>5}"
-              f"   {100*(ad-kept)/ad:5.1f}%  (lattice {cnt[0]}x{cnt[1]},"
-              f" box {amin[0]:.0f},{amin[1]:.0f}-{amax[0]:.0f},{amax[1]:.0f})")
+        line = (f"{name:28} {len(objs):<4} {ad:>9} {kept:>5}"
+                f"   {100*(ad-kept)/ad:5.1f}%  (lattice {cnt[0]}x{cnt[1]},"
+                f" box {amin[0]:.0f},{amin[1]:.0f}-{amax[0]:.0f},{amax[1]:.0f})")
+        if object_source != "polygon":
+            line += _derived_column(path, gx, gy, polys, object_source)
+        print(line)
+
+
+def _derived_column(path, gx, gy, polys, object_source):
+    """Gate-evidence suffix for bbox/hybrid modes: kept + savings under
+    the derived mask, then islands/guard/conditioning detail."""
+    try:
+        segs = parse_first_layer(path)
+    except FirstLayerError as exc:
+        return f"  {'-':>5} {'n/a':>8}   derived: PARSE-FAIL ({exc})" + \
+               " — shipped mode would fall back to polygon"
+    bbox_mem, hybrid_mem, info = derived_masks(gx, gy, segs, polys,
+                                               derive_margin(gx, gy))
+    mem = bbox_mem if object_source == "bbox" else hybrid_mem
+    kept = len(plan_probe_path(mem))
+    total = len(gx) * len(gy)
+    tag = ""
+    if kept < 3:
+        kept = total            # floor: shipped rule falls back to full grid
+        tag = " FLOOR->full-grid"
+    cond = info["cond_bbox"] if object_source == "bbox" \
+        else info["cond_hybrid"]
+    boxes = " ".join(f"[{b[0]:.0f},{b[1]:.0f}-{b[2]:.0f},{b[3]:.0f}]"
+                     for b in info["boxes"])
+    return (f"  {kept:>5} {100*(total-kept)/total:>7.1f}%" + tag +
+            f"\n{'':30}derived: islands={info['islands']} cells="
+            f"{info['cells']} bboxes={boxes}"
+            f"\n{'':30}guard: contact cells outside projection="
+            f"{info['outside']}/{info['cells']}   fill: min row/col kept="
+            f"{cond} (gate >=2)")
 
 
 if __name__ == "__main__":
@@ -100,9 +180,14 @@ if __name__ == "__main__":
     ap.add_argument("--mesh-min", default="30,30")
     ap.add_argument("--mesh-max", default="270,270")
     ap.add_argument("--count", default="7,7")
+    ap.add_argument("--object-source", default="polygon",
+                    choices=("polygon", "bbox", "hybrid"),
+                    help="polygon = shipped behavior; bbox/hybrid add the "
+                         "first-layer-derived gate-evidence column")
     a = ap.parse_args()
     xy = lambda s: tuple(float(v) for v in s.split(","))
     main(a.paths, margin=a.margin if a.margin == "auto" else float(a.margin),
          mesh_min=xy(a.mesh_min),
          mesh_max=xy(a.mesh_max),
-         count=tuple(int(v) for v in a.count.split(",")))
+         count=tuple(int(v) for v in a.count.split(",")),
+         object_source=a.object_source)

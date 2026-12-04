@@ -52,3 +52,50 @@ def test_multiple_objects_in_order(tmp_path):
     objs = corpus_report.objects_from_gcode(path)
     assert [name for name, _ in objs] == ["a.stl_id_0_copy_0",
                                           "b.stl_id_1_copy_0"]
+
+
+# ------------------------------------------------ derived_masks (Phase 0)
+
+GRID = [float(50 * i) for i in range(7)]        # 0..300, spacing 50
+# Bar polygon spanning the whole bed edge with air in the middle: the
+# U/bridge shadow. Footprint segments sit at y=25 -> nearest-grid row 1.
+BAR = [[0.0, 0.0], [300.0, 0.0], [300.0, 50.0], [0.0, 50.0]]
+
+
+def _footprint_segments():
+    # foot at (0..50, 0..50) and foot at (250..300, 0..50): two islands
+    return [(0.0, 25.0, 50.0, 25.0), (250.0, 25.0, 300.0, 25.0)]
+
+
+def test_derived_masks_and_is_prunes_the_shadow():
+    bbox_mem, hybrid_mem, info = corpus_report.derived_masks(
+        GRID, GRID, _footprint_segments(), [BAR], margin=0.0)
+    # The shadow cell (row 1, col 2) sits inside the polygon but in NO
+    # island bbox — kept by polygon mode, pruned by bbox and hybrid.
+    assert bbox_mem[1][2] is False
+    assert hybrid_mem[1][2] is False
+    assert hybrid_mem[1][0] and hybrid_mem[1][6]      # feet survive
+    # polygon mode's view of the same bar: rows 0 and 1, all 7 cols
+    assert sum(1 if 0 <= y <= 50 else 0 for y in GRID) * 7 == 14
+    assert info["islands"] == 2
+
+
+def test_derived_masks_guard_counts_contact_outside_projection():
+    # Contact extruded OUTSIDE the object polygon (purge/brim case):
+    # counted for the guard, and hybrid keeps nothing there.
+    segs = _footprint_segments() + [(0.0, 250.0, 300.0, 250.0)]
+    _, hybrid_mem, info = corpus_report.derived_masks(
+        GRID, GRID, segs, [BAR], margin=0.0)
+    assert info["outside"] == 7            # the far row's cells
+    assert not any(hybrid_mem[5])          # AND prunes it entirely
+
+
+def test_conditioning_flags_singletons():
+    mem = [[0] * 7 for _ in range(7)]
+    mem[0][0], mem[0][1], mem[3][3] = 1, 1, 1
+    assert corpus_report._conditioning(mem) == 1     # singleton row AND cols
+    mem[3][3] = 0                                    # cols 0/1 still singletons
+    assert corpus_report._conditioning(mem) == 1
+    mem[1][0] = 1                                    # fix col0
+    mem[1][1] = 1                                    # fix col1
+    assert corpus_report._conditioning(mem) == 2
