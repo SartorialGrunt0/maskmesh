@@ -103,7 +103,9 @@ def test_footprint_margin_dilates_from_segments_not_boxes():
     loose, _, _ = corpus_report.derived_masks(GRID, GRID, segs, [BAR], 26.0)
     assert tight[1][2] is False and loose[1][2] is False   # (100,50): 55.9mm
     assert loose[0][1] is True                             # (50,0): 25mm to end
-    assert tight[0][1] is False                            # same point, 10mm
+    assert tight[0][1] is True                             # (50,0) shares the
+    # y=25 territory boundary with the foot line: the exact raster marks it
+    # at ANY margin (conservative tie rule), independent of dilation.
 
 
 def test_derived_masks_guard_counts_contact_outside_projection():
@@ -114,6 +116,33 @@ def test_derived_masks_guard_counts_contact_outside_projection():
         GRID, GRID, segs, [BAR], margin=0.0)
     assert info["outside"] == 7            # the far row's cells
     assert not any(hybrid_mem[5])          # AND prunes it entirely
+
+
+def test_derived_column_honors_fixed_margin(tmp_path):
+    # Review finding: --margin used to be silently ignored by derived
+    # modes (auto always). Fixed 0 with a 2-cell contact hits the
+    # full-grid floor; fixed 30 keeps a margin ring instead.
+    path = _write(tmp_path, [
+        ";LAYER_CHANGE", "G1 X0 Y20 F6000", "G1 X50 Y20 E1 F1200",
+        ";LAYER_CHANGE", "G1 X0 Y0 F6000"])
+    col0 = corpus_report._derived_column(path, GRID, GRID, [BAR],
+                                         "footprint", fixed=0.0)
+    col30 = corpus_report._derived_column(path, GRID, GRID, [BAR],
+                                          "footprint", fixed=30.0)
+    assert "FLOOR->full-grid" in col0        # 2 cells, zero-margin no-op
+    assert "FLOOR" not in col30              # ring keeps >= 3
+
+
+def test_derived_floor_grows_margin_before_full_grid(tmp_path):
+    # Review finding: the instrument used to report FLOOR->full-grid on
+    # the first kept<3; the shipped rule grows margin x1.5 (up to 3x)
+    # first. Auto margin here is 25 (spacing 50); a 1 mm contact needs
+    # two growth steps (37.5 -> 56.25) to reach the 4-neighbours.
+    path = _write(tmp_path, [
+        ";LAYER_CHANGE", "G1 X50 Y50 F6000", "G1 X51 Y50 E1 F1200",
+        ";LAYER_CHANGE", "G1 X0 Y0 F6000"])
+    col = corpus_report._derived_column(path, GRID, GRID, [BAR], "footprint")
+    assert "+margin x2.25" in col and "FLOOR" not in col
 
 
 def test_conditioning_flags_singletons():

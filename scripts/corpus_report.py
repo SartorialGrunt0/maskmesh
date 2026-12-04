@@ -143,7 +143,10 @@ def main(paths, margin="auto", mesh_min=(30, 30), mesh_max=(270, 270),
                 break
             m *= 1.5
         else:
-            if kept < 1:
+            if kept < 3:
+                # shipped parity fix (review 2026-12-04): mask_mesh.py
+                # disables to full grid at <3, not <1 (pre-existing
+                # latent; unreachable in practice, now provably equal)
                 kept = cnt[0] * cnt[1]      # full-grid fallback
         ad = cnt[0] * cnt[1]
         name = path.split("/")[-1]
@@ -151,30 +154,46 @@ def main(paths, margin="auto", mesh_min=(30, 30), mesh_max=(270, 270),
                 f"   {100*(ad-kept)/ad:5.1f}%  (lattice {cnt[0]}x{cnt[1]},"
                 f" box {amin[0]:.0f},{amin[1]:.0f}-{amax[0]:.0f},{amax[1]:.0f})")
         if object_source != "polygon":
-            line += _derived_column(path, gx, gy, polys, object_source)
+            line += _derived_column(path, gx, gy, polys, object_source,
+                                    fixed)
         print(line)
 
 
-def _derived_column(path, gx, gy, polys, object_source):
+def _derived_column(path, gx, gy, polys, object_source, fixed=None):
     """Gate-evidence suffix for the derived modes: kept + savings under
-    the derived mask, then islands/guard/conditioning detail."""
+    the derived mask, then islands/guard/conditioning detail. Margin
+    honors the report's --margin (fixed) and mirrors the SHIPPED
+    min-coverage rule: grow margin x1.5 up to 3 attempts before the
+    full-grid fallback (klippy/mask_mesh.py _apply_mask)."""
     try:
         segs = parse_first_layer(path)
     except FirstLayerError as exc:
         return f"  {'-':>5} {'n/a':>8}   derived: PARSE-FAIL ({exc})" + \
-               " — shipped mode would fall back to polygon"
-    fp_mem, hybrid_mem, info = derived_masks(gx, gy, segs, polys,
-                                             derive_margin(gx, gy))
-    mem = {"footprint": fp_mem, "hybrid": hybrid_mem,
-           "island-bbox": info["bbox_mem"]}[object_source]
-    kept = len(plan_probe_path(mem))
+               " — derived column unavailable (Phase 1 design: fall back" + \
+               " to polygon mode)"
+    m = derive_margin(gx, gy) if fixed is None else fixed
+    grew = 0
+    while True:                              # always runs: assignment safe
+        fp_mem, hybrid_mem, info = derived_masks(gx, gy, segs, polys, m)
+        mem = {"footprint": fp_mem, "hybrid": hybrid_mem,
+               "island-bbox": info["bbox_mem"]}[object_source]
+        kept = len(plan_probe_path(mem))
+        if kept >= 3 or grew == 2:   # 3 builds: m, 1.5m, 2.25m — shipped cap
+            break
+        m *= 1.5
+        grew += 1
     total = len(gx) * len(gy)
     tag = ""
     if kept < 3:
-        kept = total            # floor: shipped rule falls back to full grid
+        kept = total                          # shipped full-grid fallback
         tag = " FLOOR->full-grid"
-    cond = info["cond_" + {"footprint": "footprint", "hybrid": "hybrid",
-                           "island-bbox": "bbox"}[object_source]]
+        cond = "n/a (full grid)"
+    else:
+        cond = str(info["cond_" + {"footprint": "footprint",
+                                   "hybrid": "hybrid",
+                                   "island-bbox": "bbox"}[object_source]])
+        if grew:
+            tag = f" (+margin x{1.5 ** grew:g})"
     boxes = " ".join(f"[{b[0]:.0f},{b[1]:.0f}-{b[2]:.0f},{b[3]:.0f}]"
                      for b in info["boxes"])
     return (f"  {kept:>5} {100*(total-kept)/total:>7.1f}%" + tag +
