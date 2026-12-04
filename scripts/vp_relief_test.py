@@ -29,7 +29,12 @@ import first_layer as fl  # noqa: E402
 
 VP = "/home/clifgall/virtual-printer/vpctl.py"
 SURFACE = "x/400+y/800-0.355"
-PROBE_TOL = 0.18       # sim trigger-timing bias (measured 0.00-0.16 mm)
+PROBE_TOL = 0.20       # the sim's position-based endstop quantizes the
+                       # trigger z onto a 0.2 mm step grid (probe log:
+                       # 0.0/0.2/0.4/0.6, one-sided UP), so probed dev
+                       # from the analytic surface lies in [0, 0.2) for
+                       # ANY cell — 0.18 was tuned to one 8-cell layout
+                       # and legitimately failed the bridge arm (0.1925)
 INTERP_TOL = 0.35      # IDW-of-plane deviation + bias
 GRAD_TOL = 0.05        # 5 % of commanded gradient
 
