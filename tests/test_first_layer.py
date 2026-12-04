@@ -62,12 +62,16 @@ def test_boundary_is_first_marker_after_extrusion(tmp_path):
     assert segs[0] == (0.0, 0.0, 10.0, 0.0)
 
 def test_markerless_start_extrusion_counts(tmp_path):
-    # Files that extrude before any marker: the first marker encountered
-    # AFTER extrusion began ends layer 1.
+    # Review-2026-12-04 amendment: in a file that emits markers, ALL
+    # extrusion before the first marker is start gcode — never layer 1,
+    # even when that first marker is the first one in the file. Layer 1
+    # is what runs from the first marker to the next one after
+    # extrusion began. (Replaces the old reading, which let a purge
+    # line end layer 1 at layer 1's own opener.)
     lines = l1_abs(5, 5, 15, 5) + [";LAYER_CHANGE"] + l1_abs(200, 200, 210, 200)
     segs = parse_first_layer(write_gcode(tmp_path, lines))
     assert len(segs) == 1
-    assert segs[0] == (5.0, 5.0, 15.0, 5.0)
+    assert segs[0] == (200.0, 200.0, 210.0, 200.0)
 
 def test_no_layer_marker_raises(tmp_path):
     # Markerless files raise; silent Z-rise guessing is banned.
@@ -169,7 +173,13 @@ def test_rasterize_marks_cells_under_segment():
 def test_rasterize_diagonal_covers_each_cell_run():
     segs = [(5.0, 5.0, 305.0, 305.0)]        # main diagonal
     cells = rasterize(segs, G5, G5)
-    assert {(i, i) for i in range(7)} == cells
+    assert {(i, i) for i in range(7)} <= cells   # the exact diagonal run
+    # This diagonal passes EXACTLY through lattice corners (55,55), ...
+    # A corner point is equidistant from four cells; the conservative
+    # territory rule marks the grazed side-cells too (never under-mark).
+    for r, c in cells - {(i, i) for i in range(7)}:
+        assert any(abs(r - i) + abs(c - j) <= 2 and (i, j) in cells
+                   for i in range(7) for j in range(7))
 
 def test_rasterize_rows_follow_ys_cols_follow_xs():
     # mask_geometry convention: row -> grid_ys, col -> grid_xs.
@@ -221,3 +231,110 @@ def test_island_bbox_clamps_off_mesh_cells():
     cells = {(0, -2), (0, 0)}
     boxes = island_bboxes(islands(cells, conn=8), G5, G5)
     assert boxes[0][0] == G5[0]              # clamped to lattice edge
+
+
+# ------------------------------------------- review-round pins (2026-12-04)
+# Each pins a live-probed review finding; helpers here emit BOTH axes so the
+# old single-axis hole could not be caught by any pre-existing test.
+
+def test_single_axis_extrusion_move_counts(tmp_path):
+    # Omitted Y holds position: real moves, not skipped, and they must
+    # not desync the layer-1 boundary.
+    lines = [";LAYER_CHANGE", DEFINE,
+             "G1 X0 Y0 F6000",
+             "G1 X10 Y0 E10.0 F1200",
+             "G1 X20 E15.0 F1200",             # Y unchanged (= 0)
+             ";LAYER_CHANGE"]
+    assert parse_first_layer(write_gcode(tmp_path, lines)) == \
+        [(0.0, 0.0, 10.0, 0.0), (10.0, 0.0, 20.0, 0.0)]
+
+
+def test_e_only_retract_keeps_absolute_e_current(tmp_path):
+    # Real Orca shape (PartStudio_Cone.gcode:86): G1 E-.8 with no XY.
+    # The following extrusion E is measured against the RETRACTED E.
+    lines = [";LAYER_CHANGE", DEFINE,
+             "G1 X0 Y0 F6000",
+             "G1 X10 Y0 E2.0 F1200",
+             "G1 E1.5 F2400",                  # retract, no XY
+             "G1 X20 Y0 E1.6 F1200"]           # extrudes against E=1.5
+    assert parse_first_layer(write_gcode(tmp_path, lines)) == \
+        [(0.0, 0.0, 10.0, 0.0), (10.0, 0.0, 20.0, 0.0)]
+
+
+def test_e_only_unretract_does_not_phantom_extrude(tmp_path):
+    # G1 E.8 prime (no XY) must update E but emit no segment; a later
+    # move that DECREASES from the primed E is a retract, not plastic.
+    lines = [";LAYER_CHANGE", DEFINE,
+             "G1 X0 Y0 F6000",
+             "G1 X10 Y0 E5.0 F1200",           # first segment, E now 5.0
+             "G1 E6.0 F2400",                  # prime blob, no XY
+             "G1 X20 Y0 E5.2 F1200"]            # E6.0 -> 5.2: retract move
+    assert parse_first_layer(write_gcode(tmp_path, lines)) == \
+        [(0.0, 0.0, 10.0, 0.0)]
+
+
+def test_start_gcode_purge_does_not_end_layer_one(tmp_path):
+    # Extrusion before the FIRST marker is start gcode; layer 1's own
+    # opener can never be the layer-1 END marker. (M83 prime-line shape
+    # from the review's live probe.)
+    lines = ["M83", "G1 X5 Y5 E5 F500", ";LAYER_CHANGE",
+             "G1 X60 Y60 F6000", "G1 X70 Y60 E0.5 F1200",
+             ";LAYER_CHANGE", "G1 X200 Y200 E0.5 F1200"]
+    assert parse_first_layer(write_gcode(tmp_path, lines)) == \
+        [(60.0, 60.0, 70.0, 60.0)]
+
+
+def test_cura_layer_n_markers_supported(tmp_path):
+    # ;LAYER:N family (Cura/S3D/synthetic corpus): ;LAYER:0 opens the
+    # FIRST layer; the next marker after extrusion ends it.
+    lines = [";LAYER:0", "G1 X0 Y0 E0",
+             "G1 X10 Y0 E1.0 F1200", "G1 X20 Y0 E1.5 F1200",
+             ";LAYER:1", "G1 X99 Y99 F6000"]
+    assert parse_first_layer(write_gcode(tmp_path, lines)) == \
+        [(0.0, 0.0, 10.0, 0.0), (10.0, 0.0, 20.0, 0.0)]
+
+
+def test_p_form_full_circle_raises(tmp_path):
+    # Marlin 'P' circles omit X/Y: endpoint defaults to the current
+    # position, which is the closed-circle case -> RAISE, never skip.
+    lines = [";LAYER_CHANGE", DEFINE,
+             "G1 X0 Y0 F6000", "G2 I5 J0 P1"]
+    with pytest.raises(FirstLayerError):
+        parse_first_layer(write_gcode(tmp_path, lines))
+
+
+def test_relative_g91_xy_moves_track_position(tmp_path):
+    lines = [";LAYER_CHANGE", DEFINE, "G1 X0 Y0 F6000", "G91",
+             "G1 X10 Y0 E0.5 F1200",
+             "G1 X10 Y0 E1.0 F1200",
+             "G90"]
+    assert parse_first_layer(write_gcode(tmp_path, lines)) == \
+        [(0.0, 0.0, 10.0, 0.0), (10.0, 0.0, 20.0, 0.0)]
+
+
+def test_g92_xy_sets_position(tmp_path):
+    lines = [";LAYER_CHANGE", DEFINE,
+             "G92 X50 Y50", "G1 X60 Y50 E1.0 F1200"]
+    assert parse_first_layer(write_gcode(tmp_path, lines)) == \
+        [(50.0, 50.0, 60.0, 50.0)]
+
+
+def test_arc_single_center_param_defaults_other_zero(tmp_path):
+    # Firmware semantics: an omitted I (or J) defaults to 0 — the arc is
+    # fully determined, so it must linearize, not raise.
+    lines = [";LAYER_CHANGE", DEFINE,
+             "G1 X0 Y0 F6000", "G2 X10 Y0 I5"]     # half circle, J=0
+    segs = parse_first_layer(write_gcode(tmp_path, lines))
+    assert len(segs) >= 2
+    for seg in segs:
+        for vx, vy in ((seg[0], seg[1]), (seg[2], seg[3])):
+            assert abs(math.hypot(vx - 5.0, vy) - 5.0) < 1e-6
+
+
+def test_rasterize_marks_corner_clipping_cell():
+    # A segment clipping a cell's Voronoi territory with a short chord
+    # must mark that cell — point sampling provably cannot guarantee it
+    # (review live probe: this exact fixture was missed by the sampler).
+    g10 = [10.0, 20.0, 30.0, 40.0, 50.0]
+    cells = rasterize([(13.0, 44.69, 15.79, 46.0)], g10, g10)
+    assert (4, 0) in cells                    # territory of (10, 50)

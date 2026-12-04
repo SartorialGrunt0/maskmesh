@@ -6,15 +6,26 @@
 # scripts/corpus_report.py (offline gate) and, on gate PASS, the klippy
 # extra — one parser, no dual path.
 #
-# Spike recipe provenance (references/first-layer-derivation.md):
-#   * Layer-1 boundary: the first marker AFTER extrusion began (layer 1
-#     itself STARTS with a marker, so "first marker" would yield zero).
+# Spike recipe provenance (references/first-layer-derivation.md), with
+# the review-round corrections of 2026-12-04:
+#   * Layer-1 boundary: the first marker AFTER layer-1 extrusion began.
+#     Extrusion BEFORE the first marker is start gcode (purge/prime) —
+#     never layer 1; every slicer family that emits markers puts one at
+#     the start of layer 1. Markers recognized: ;LAYER_CHANGE (Orca/
+#     Prusa family) and ;LAYER: (Cura family, 0-based — layer 0 IS the
+#     first layer; the boundary rule is index-agnostic).
 #   * Extrusion = E increase (absolute) / E > 0 per move (relative M83).
-#   * Extrusion before the first EXCLUDE_OBJECT_DEFINE is purge/prime,
-#     never object contact: filtered.
+#     Axes omitted from a move HOLD their previous position (legal and
+#     common), and E-only moves (retract/unretract/prime, no XY) update
+#     the tracked E without contributing a segment.
+#   * Extrusion after layer 1's opener but before the first
+#     EXCLUDE_OBJECT_DEFINE is purge/prime, never object contact: filtered.
 #   * Arcs exist even in simple parts' layer 1: linearized from I/J
-#     center params (they bound the footprint — chord-treating is banned);
-#     ambiguous forms RAISE instead of guessing.
+#     center params (an omitted I or J defaults to 0, matching firmware
+#     semantics); they bound the footprint — chord-treating is banned.
+#     R-without-I/J and closed full circles (incl. the no-XY 'P' form)
+#     RAISE instead of guessing.
+#   * G90/G91 XY move modes and G92 X/Y position resets are tracked.
 #   * Parsing stops at the end of layer 1: ~1-2k lines of a 32 MB file.
 #
 # Cell convention matches mask_geometry: row -> grid_ys, col -> grid_xs;
@@ -24,7 +35,7 @@
 
 import math
 
-LAYER_MARKERS = (";LAYER_CHANGE",)        # Orca/Prusa family
+LAYER_MARKERS = (";LAYER_CHANGE", ";LAYER:")   # Orca/Prusa, Cura families
 FIRST_LAYER_END_EPS = 1e-9
 ARC_STEP = math.radians(15.0)   # <=15 deg chords: circle-bound safe
 
@@ -51,19 +62,20 @@ def parse_first_layer(path):
 
     Raises FirstLayerError on unreadable files, files with no layer
     marker at all, and arcs whose geometry is ambiguous (R-without-IJ,
-    full circles).
+    closed circles in any endpoint form).
     """
     try:
         f = open(path, "r", errors="ignore")
     except OSError as exc:
         raise FirstLayerError(f"cannot read gcode file: {exc}")
     segs = []
-    pre = []                 # extrusion before the first define (purge?)
+    pre = []                 # post-marker, pre-define extrusion (purge?)
     x = y = None
     e_abs = 0.0
     rel_e = False
+    rel_xy = False           # G91: X/Y fields are deltas
     marker_seen = False
-    started = False          # extrusion has begun (post-filter or not)
+    started = False          # layer-1 extrusion has begun
     define_seen = False      # first EXCLUDE_OBJECT_DEFINE gates purge
     try:
         with f:
@@ -72,9 +84,10 @@ def parse_first_layer(path):
                 if not s:
                     continue
                 if any(s.startswith(m) for m in LAYER_MARKERS):
-                    # Layer 1 ENDS at the first marker that arrives
-                    # after extrusion began; earlier markers (including
-                    # layer 1's own opener) only arm tracking.
+                    # Layer 1 ENDS at the first marker that arrives after
+                    # layer-1 extrusion began. The file's FIRST marker
+                    # opens layer 1 (it can never end it); extrusion seen
+                    # before it belongs to start gcode and is discarded.
                     if started:
                         return _finish(segs, pre, define_seen)
                     marker_seen = True
@@ -82,7 +95,7 @@ def parse_first_layer(path):
                 if s.startswith("EXCLUDE_OBJECT_DEFINE"):
                     if not define_seen:
                         define_seen = True
-                        pre.clear()          # purge before define: dropped
+                        pre.clear()          # purge after marker: dropped
                     continue
                 if s[0] in ";#":
                     continue
@@ -94,21 +107,39 @@ def parse_first_layer(path):
                 if cmd == "M82":
                     rel_e = False
                     continue
+                if cmd == "G90":
+                    rel_xy = False
+                    continue
+                if cmd == "G91":
+                    rel_xy = True
+                    continue
                 if cmd == "G92":
-                    if "E" in _fields(parts):
-                        e_abs = _fields(parts)["E"]
+                    gf = _fields(parts)
+                    if "X" in gf:
+                        x = gf["X"]
+                    if "Y" in gf:
+                        y = gf["Y"]
+                    if "E" in gf:
+                        e_abs = gf["E"]
                     continue
                 if cmd not in ("G0", "G1", "G2", "G3"):
                     continue
                 fl = _fields(parts)
-                nx, ny = fl.get("X"), fl.get("Y")
-                if nx is None or ny is None:
-                    continue
+                # Omitted axes HOLD position (G91: zero delta).
+                px = fl.get("X")
+                py = fl.get("Y")
+                nx = (x if x is not None else 0.0) + px if rel_xy \
+                    and px is not None else (px if px is not None else x)
+                ny = (y if y is not None else 0.0) + py if rel_xy \
+                    and py is not None else (py if py is not None else y)
                 arc = cmd in ("G2", "G3")
                 if arc:
+                    if nx is None or ny is None:
+                        raise FirstLayerError(
+                            "arc without endpoint position")
                     arc_segs = _arc_segments(cmd, x, y, nx, ny, fl)
                     extruding = _arc_extrudes(fl, rel_e, e_abs)
-                    if extruding:
+                    if extruding and marker_seen:
                         started = True
                         (segs if define_seen else pre).extend(arc_segs)
                     if "E" in fl and not rel_e:
@@ -120,9 +151,10 @@ def parse_first_layer(path):
                 else:
                     ne = fl.get("E", e_abs)
                     extruding = ne > e_abs + FIRST_LAYER_END_EPS
-                    e_abs = ne
-                if x is not None and extruding \
-                        and (nx != x or ny != y):
+                    e_abs = ne      # E-only moves keep absolute E current
+                if extruding and marker_seen and nx is not None \
+                        and ny is not None and x is not None and y is not \
+                        None and (nx != x or ny != y):
                     started = True
                     (segs if define_seen else pre).append((x, y, nx, ny))
                 x, y = nx, ny
@@ -155,15 +187,18 @@ def _arc_extrudes(fl, rel_e, e_abs):
 def _arc_segments(cmd, x, y, nx, ny, fl):
     """Linearize G2/G3 from I/J center offsets into <=15-deg chords.
 
-    Raises FirstLayerError for R-without-IJ (four arcs fit — guessing is
-    banned) and closed full circles (center ambiguous, warrants a look).
+    An omitted I or J defaults to 0 (firmware semantics). Raises
+    FirstLayerError for R-without-I/J (four arcs fit — guessing is
+    banned) and closed full circles (endpoint == start in any form,
+    incl. the no-XY 'P' form whose endpoint defaulted; center
+    ambiguous, warrants a look).
     """
     if x is None or y is None:
         raise FirstLayerError("arc before first XY position")
-    if "I" not in fl or "J" not in fl:
+    if "I" not in fl and "J" not in fl:
         raise FirstLayerError(
             "arc without I/J center params (R-form is ambiguous)")
-    cx, cy = x + fl["I"], y + fl["J"]
+    cx, cy = x + fl.get("I", 0.0), y + fl.get("J", 0.0)
     r = math.hypot(x - cx, y - cy)
     if r <= FIRST_LAYER_END_EPS:
         raise FirstLayerError("arc with degenerate radius")
@@ -185,29 +220,64 @@ def _arc_segments(cmd, x, y, nx, ny, fl):
             for k in range(n)]
 
 
-def rasterize(segments, grid_xs, grid_ys, step_frac=0.25):
-    """Lattice cells the segments pass under, as a set of (row, col).
+def rasterize(segments, grid_xs, grid_ys):
+    """Lattice cells whose Voronoi territory a segment touches, as a set
+    of (row, col).
 
-    Sampling at step_frac of the finer lattice spacing guarantees every
-    cell whose territory a segment crosses is marked (nearest-index
-    mapping is a Voronoi partition). Rows follow grid_ys, cols follow
-    grid_xs (mask_geometry convention)."""
-    spacings = [b - a for a, b in zip(sorted(grid_xs)[:-1],
-                                      sorted(grid_xs)[1:])] + \
-               [b - a for a, b in zip(sorted(grid_ys)[:-1],
-                                      sorted(grid_ys)[1:])]
-    step = min(spacings) if spacings else 0.0
-    sample = step_frac * step if step > 0 else 0.0
+    Exact, not sampled: a segment clipping a cell's territory with an
+    arbitrarily short chord still marks it (point-sampling cannot
+    guarantee coverage). Each cell's Voronoi rectangle spans the
+    midpoints to its neighbours; edge cells own everything beyond,
+    matching the clamp policy. Rows follow grid_ys, cols follow grid_xs
+    (mask_geometry convention)."""
     xs, ys = sorted(grid_xs), sorted(grid_ys)
+    if not xs or not ys:
+        raise FirstLayerError("empty lattice")
+
+    def bounds(coords, i):
+        lo = -math.inf if i == 0 else (coords[i - 1] + coords[i]) / 2.0
+        hi = (math.inf if i == len(coords) - 1
+              else (coords[i] + coords[i + 1]) / 2.0)
+        return lo, hi
+
     cells = set()
     for x0, y0, x1, y1 in segments:
-        length = math.hypot(x1 - x0, y1 - y0)
-        n = max(1, int(length / sample)) if sample > 0 else 1
-        for t in range(n + 1):
-            px = x0 + (x1 - x0) * t / n
-            py = y0 + (y1 - y0) * t / n
-            cells.add((_nearest(ys, py), _nearest(xs, px)))
+        bx0, bx1 = min(x0, x1), max(x0, x1)
+        by0, by1 = min(y0, y1), max(y0, y1)
+        c0 = max(_nearest(xs, bx0) - 1, 0)
+        c1 = min(_nearest(xs, bx1) + 1, len(xs) - 1)
+        r0 = max(_nearest(ys, by0) - 1, 0)
+        r1 = min(_nearest(ys, by1) + 1, len(ys) - 1)
+        for r in range(r0, r1 + 1):
+            ry0, ry1 = bounds(ys, r)
+            for c in range(c0, c1 + 1):
+                rx0, rx1 = bounds(xs, c)
+                if _seg_hits_rect(x0, y0, x1, y1, rx0, ry0, rx1, ry1):
+                    cells.add((r, c))
     return cells
+
+
+def _seg_hits_rect(x0, y0, x1, y1, rx0, ry0, rx1, ry1):
+    """Liang-Barsky clip: True iff the segment shares any point with the
+    (possibly unbounded) rectangle. Degenerate zero-length segments
+    reduce to the point-in-rect test."""
+    t0, t1 = 0.0, 1.0
+    for p, q in ((x0 - x1, x0 - rx0), (x1 - x0, rx1 - x0),
+                 (y0 - y1, y0 - ry0), (y1 - y0, ry1 - y0)):
+        if p == 0.0:
+            if q < 0.0:
+                return False
+        else:
+            t = q / p
+            if p < 0.0:
+                if t > t0:
+                    t0 = t
+            else:
+                if t < t1:
+                    t1 = t
+            if t0 > t1:
+                return False
+    return True
 
 
 def _nearest(coords, v):
