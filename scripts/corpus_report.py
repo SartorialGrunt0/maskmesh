@@ -13,6 +13,7 @@ from first_layer import (FirstLayerError, island_bboxes,  # noqa: E402
 from mask_geometry import (build_membership, derive_margin,  # noqa: E402
                          dist_to_polygons, ensure_min_coverage,
                          plan_probe_path, point_in_polygon)
+from mask_geometry import _seg_dist  # noqa: E402  (segment-point distance)
 
 # Real OrcaSlicer inserts CENTER=x,y (and may insert other attrs) between
 # NAME and POLYGON; the synthetic corpus writes them adjacent. `.*?` covers
@@ -53,14 +54,20 @@ def lattice(amin, amax, cnt):
 
 
 def derived_masks(gx, gy, segs, polys, margin):
-    """Phase-0 instrument: island-bbox and hybrid memberships from the
-    layer-1 segments, plus gate evidence.
+    """Phase-0 instrument: occupancy (footprint) and hybrid memberships
+    from the layer-1 segments, plus gate evidence.
 
-    Returns (bbox_mem, hybrid_mem, info) where mem grids follow
+    Footprint kept = raster cell OR any extrusion segment within margin
+    of the lattice point (cells = exact territory at margin 0; margin is
+    dilation, mirroring build_membership's polygon-margin semantics).
+    Hybrid = footprint ∧ polygon — the menu ruling (2026-12-04): the AND
+    runs on occupancy cells, island boxes are diagnostics only.
+
+    Returns (footprint_mem, hybrid_mem, info) where mem grids follow
     build_membership's [row][col] shape and info carries: islands,
-    island bboxes, raster cell count, `outside` (contact cells with no
-    projection coverage — the containment-guard evidence per Q1), and
-    `cond` (min kept count over traversed rows/cols of each grid: the
+    island bboxes (diagnostics/pre-filter), raster cell count, `outside`
+    (contact cells with no projection coverage — the containment-guard
+    evidence per Q1), and cond_* (min kept over traversed rows/cols: the
     fill-conditioning number for the ship gate)."""
     cells = rasterize(segs, gx, gy)
     isl = islands(cells)
@@ -71,18 +78,18 @@ def derived_masks(gx, gy, segs, polys, margin):
         if (not any(point_in_polygon(x, y, p) for p in polys)
                 and dist_to_polygons(x, y, polys) > margin):
             n_out += 1
-    bbox_mem = [[any(b[0] - margin <= x <= b[2] + margin
-                     and b[1] - margin <= y <= b[3] + margin
-                     for b in boxes)
-                 for x in gx] for y in gy]
+    footprint_mem = [[((r, c) in cells or margin > 0.0
+                       and any(_seg_dist(x, y, s[0], s[1], s[2], s[3])
+                               <= margin for s in segs))
+                      for c, x in enumerate(gx)] for r, y in enumerate(gy)]
     poly_mem = build_membership(gx, gy, polys, margin)
-    hybrid_mem = [[bbox_mem[r][c] and poly_mem[r][c] for c in range(len(gx))]
-                  for r in range(len(gy))]
+    hybrid_mem = [[footprint_mem[r][c] and poly_mem[r][c]
+                    for c in range(len(gx))] for r in range(len(gy))]
     info = {"islands": len(isl), "boxes": boxes, "cells": len(cells),
             "outside": n_out,
-            "cond_bbox": _conditioning(bbox_mem),
+            "cond_footprint": _conditioning(footprint_mem),
             "cond_hybrid": _conditioning(hybrid_mem)}
-    return bbox_mem, hybrid_mem, info
+    return footprint_mem, hybrid_mem, info
 
 
 def _conditioning(mem):
@@ -149,16 +156,16 @@ def _derived_column(path, gx, gy, polys, object_source):
     except FirstLayerError as exc:
         return f"  {'-':>5} {'n/a':>8}   derived: PARSE-FAIL ({exc})" + \
                " — shipped mode would fall back to polygon"
-    bbox_mem, hybrid_mem, info = derived_masks(gx, gy, segs, polys,
-                                               derive_margin(gx, gy))
-    mem = bbox_mem if object_source == "bbox" else hybrid_mem
+    fp_mem, hybrid_mem, info = derived_masks(gx, gy, segs, polys,
+                                             derive_margin(gx, gy))
+    mem = fp_mem if object_source == "footprint" else hybrid_mem
     kept = len(plan_probe_path(mem))
     total = len(gx) * len(gy)
     tag = ""
     if kept < 3:
         kept = total            # floor: shipped rule falls back to full grid
         tag = " FLOOR->full-grid"
-    cond = info["cond_bbox"] if object_source == "bbox" \
+    cond = info["cond_footprint"] if object_source == "footprint" \
         else info["cond_hybrid"]
     boxes = " ".join(f"[{b[0]:.0f},{b[1]:.0f}-{b[2]:.0f},{b[3]:.0f}]"
                      for b in info["boxes"])
@@ -181,9 +188,9 @@ if __name__ == "__main__":
     ap.add_argument("--mesh-max", default="270,270")
     ap.add_argument("--count", default="7,7")
     ap.add_argument("--object-source", default="polygon",
-                    choices=("polygon", "bbox", "hybrid"),
-                    help="polygon = shipped behavior; bbox/hybrid add the "
-                         "first-layer-derived gate-evidence column")
+                    choices=("polygon", "footprint", "hybrid"),
+                    help="polygon = shipped behavior; footprint/hybrid add "
+                         "the first-layer-derived gate-evidence column")
     a = ap.parse_args()
     xy = lambda s: tuple(float(v) for v in s.split(","))
     main(a.paths, margin=a.margin if a.margin == "auto" else float(a.margin),

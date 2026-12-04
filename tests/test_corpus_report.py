@@ -68,16 +68,29 @@ def _footprint_segments():
 
 
 def test_derived_masks_and_is_prunes_the_shadow():
-    bbox_mem, hybrid_mem, info = corpus_report.derived_masks(
+    fp_mem, hybrid_mem, info = corpus_report.derived_masks(
         GRID, GRID, _footprint_segments(), [BAR], margin=0.0)
-    # The shadow cell (row 1, col 2) sits inside the polygon but in NO
-    # island bbox — kept by polygon mode, pruned by bbox and hybrid.
-    assert bbox_mem[1][2] is False
+    # The shadow cell (row 1, col 2) sits inside the polygon but under NO
+    # extruded plastic — kept by polygon mode, pruned by footprint and
+    # hybrid. The feet's cells survive both.
+    assert fp_mem[1][2] is False
     assert hybrid_mem[1][2] is False
     assert hybrid_mem[1][0] and hybrid_mem[1][6]      # feet survive
     # polygon mode's view of the same bar: rows 0 and 1, all 7 cols
     assert sum(1 if 0 <= y <= 50 else 0 for y in GRID) * 7 == 14
-    assert info["islands"] == 2
+    assert info["islands"] == 2                       # diagnostics only now
+
+
+def test_footprint_margin_dilates_from_segments_not_boxes():
+    # Margin is distance-to-extrusion dilation: a point 25 mm from a foot
+    # END is captured by margin 26 but stays beyond a 10 mm margin; and it
+    # never resurrects shadow cells that are far from any plastic.
+    segs = _footprint_segments()
+    tight, _, _ = corpus_report.derived_masks(GRID, GRID, segs, [BAR], 10.0)
+    loose, _, _ = corpus_report.derived_masks(GRID, GRID, segs, [BAR], 26.0)
+    assert tight[1][2] is False and loose[1][2] is False   # (100,50): 55.9mm
+    assert loose[0][1] is True                             # (50,0): 25mm to end
+    assert tight[0][1] is False                            # same point, 10mm
 
 
 def test_derived_masks_guard_counts_contact_outside_projection():
