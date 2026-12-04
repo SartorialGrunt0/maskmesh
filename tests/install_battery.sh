@@ -218,6 +218,7 @@ ck "S15 install ok" "[[ $rc -eq 0 ]]"
 ck "S15 no ADAPTIVE injection" "! grep -q \"'ADAPTIVE' not in params\" '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
 ck "S15 raise gated on ADAPTIVE" "grep -qF \"'ADAPTIVE' in params and params['ADAPTIVE']|int != 0\" '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
 ck "S15 still captures polygons" "grep -q 'MASKMESH_SET POLYGONS' '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
+ck "S15 staging gated on ADAPTIVE" "grep -q '^    MASKMESH_SET' '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
 ck "S15 forward line exists" "grep -q '^[[:space:]]*_BED_MESH_CALIBRATE' '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
 ck "S15 forward line injects nothing" "! grep '^[[:space:]]*_BED_MESH_CALIBRATE' '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg' | grep -q ADAPTIVE"
 

@@ -273,7 +273,9 @@ def main():
                         "docker cp '%s' virtual-printer:/home/printer/"
                         "printer_data/config/vp_bridge.gcode" % tmp],
                        capture_output=True, text=True, timeout=60)
-        run("EXCLUDE_OBJECT RESET=1")     # arm-2 defines must not linger
+        run("EXCLUDE_OBJECT_DEFINE RESET=1")  # arm-2 defines must not
+        # linger; NOTE plain `EXCLUDE_OBJECT RESET=1` answers ok but is a
+        # NO-OP on this revision (measured 2026-12-04)
 
         def log_hits():
             r = subprocess.run(
