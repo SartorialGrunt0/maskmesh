@@ -365,8 +365,11 @@ class MaskMesh:
         if vsd is None:
             return None, "no [virtual_sdcard] configured"
         try:
-            reactor = getattr(self.printer, 'get_reactor', None)
-            when = reactor.monotonic() if reactor is not None else 0.0
+            # klippy's Printer.get_reactor is a METHOD (klippy.py:43):
+            # getattr(printer,'get_reactor') is the bound function and
+            # .monotonic() on it dies on any real printer (rig,
+            # 2026-12-04 — hidden while fakes lacked the method)
+            when = self.printer.get_reactor().monotonic()
             path = vsd.get_status(when).get('file_path')
         except Exception as exc:            # status surface moved
             return None, "virtual_sdcard status unreadable (%s)" % exc

@@ -56,6 +56,17 @@ class FakePrinter:
     def register_event_handler(self, ev, cb):
         self.handlers[ev] = cb
 
+    def get_reactor(self):
+        # mirrors klippy.py:43 — a METHOD returning a reactor object,
+        # so product code that misuses it (getattr without calling)
+        # fails here exactly as it fails on the printer
+        return FakeReactor()
+
+
+class FakeReactor:
+    def monotonic(self):
+        return 0.0
+
 
 class FakeGcode:
     def __init__(self):

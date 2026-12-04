@@ -249,6 +249,8 @@ def main():
     subprocess.run([sys.executable, VP, "restart"], capture_output=True,
                    timeout=180)
     assert wait_ready(), "restart after object_source edit"
+    for ax in ("X", "Y", "Z"):   # the restart itself cleared homing
+        run(f"G28 {ax}")
 
     try:
         bridge_rect = [[30, 30], [270, 30], [270, 270], [30, 270]]
