@@ -32,9 +32,10 @@ shallow `Klipper3d/klipper` clone, so `~/klipper` is only needed locally.
 `PASS=/FAIL=` line comes back with `FAIL=0` — the battery is scenario-based
 and prints its own tally.
 
-Unit suite, by file: `test_mask_geometry.py` (19), `test_klippy_layer.py` (37),
+Unit suite, by file: `test_mask_geometry.py` (19), `test_klippy_layer.py` (39),
 `test_derive_margin.py` (8), `test_min_coverage.py` (4), `test_offbed_reject.py`
-(6), `test_corpus_report.py` (3), `test_macro_render.py` (6).
+(6), `test_corpus_report.py` (10), `test_first_layer.py` (32),
+`test_macro_render.py` (6) — 124 collected.
 
 ## Klippy-layer pins, not component tests
 

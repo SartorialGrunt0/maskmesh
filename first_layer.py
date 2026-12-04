@@ -134,6 +134,21 @@ def parse_first_layer(path):
                     and py is not None else (py if py is not None else y)
                 arc = cmd in ("G2", "G3")
                 if arc:
+                    if not marker_seen:
+                        # Start-gcode arc (e.g. a nozzle wipe): position
+                        # and E tracking continue, but it is not layer-1
+                        # geometry — ambiguity must not abort a file
+                        # whose layer 1 is perfectly parseable. An
+                        # endpoint we cannot resolve just leaves position
+                        # as-is (same as a skipped move in any parser).
+                        if nx is not None and ny is not None:
+                            x, y = nx, ny
+                        elif "X" in fl or "Y" in fl:
+                            raise FirstLayerError(
+                                "start-gcode arc without prior XY")
+                        if "E" in fl and not rel_e:
+                            e_abs = fl["E"]
+                        continue
                     if nx is None or ny is None:
                         raise FirstLayerError(
                             "arc without endpoint position")

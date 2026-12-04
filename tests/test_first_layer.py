@@ -338,3 +338,25 @@ def test_rasterize_marks_corner_clipping_cell():
     g10 = [10.0, 20.0, 30.0, 40.0, 50.0]
     cells = rasterize([(13.0, 44.69, 15.79, 46.0)], g10, g10)
     assert (4, 0) in cells                    # territory of (10, 50)
+
+
+def test_rasterize_boundary_tie_marks_both_sides():
+    # Conservative superset law (review R2-3): a segment lying EXACTLY
+    # on the midpoint between two rows marks BOTH rows — tie cells are
+    # never dropped, only added.
+    g50 = [0.0, 50.0, 100.0, 150.0]
+    cells = rasterize([(0.0, 25.0, 150.0, 25.0)], g50, g50)
+    rows = {r for r, _ in cells}
+    assert rows == {0, 1}                     # y=25 boundary: both sides
+
+
+def test_start_gcode_arc_does_not_abort_parse(tmp_path):
+    # Review R2-1: a wipe arc in start gcode (before any marker) is not
+    # layer-1 geometry — its ambiguity (P-form circle) must not kill a
+    # file whose layer 1 parses fine.
+    lines = ["G1 X10 Y10 F6000", "G2 I5 J0 P1 E2",
+             ";LAYER_CHANGE", DEFINE,
+             "G1 X60 Y60 F6000", "G1 X70 Y60 E2.5 F1200",
+             ";LAYER_CHANGE"]
+    assert parse_first_layer(write_gcode(tmp_path, lines)) == \
+        [(60.0, 60.0, 70.0, 60.0)]
