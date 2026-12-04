@@ -16,6 +16,7 @@ MaskMesh instead probes only the points **within your object's silhouette**, the
 
 * **No wasted probes**
   - Probes only the points your objects' silhouette actually covers.
+  - Optional `object_source` modes measure contact from the print's actual layer-1 extrusion instead of trusting the slicer's projection alone.
 * **No Klipper source changes**
   - The adaptive seams are wrapped at startup and re-verified on every boot; an untested Klipper revision is flagged (`known_good=False`) rather than silently trusted.
 * **Stock output downstream**
@@ -71,7 +72,14 @@ Remove `[include maskmesh/mask_mesh_settings.cfg]` after uninstalling.
 
 - Masking:
   - `mask_enable:` The master switch, set to `True` in the shipped file. Set it to `False` and every calibrate runs the stock full-bed mesh, hooks armed or not — the quickest way to A/B MaskMesh against stock on one machine. Set it to `False` rather than deleting or commenting the line: a missing setting also means disabled, but silently, and re-enabling later means remembering where the line belonged.
-- Margin — a cell is probed if it is inside an object polygon or within the margin of an edge; cells beyond it are reconstructed from the probed ring:
+- Object source — which rule decides whether a lattice cell touches the print:
+  - `object_source:` Shipped commented out, which means `polygon`: the calibrate keeps cells inside the slicer's object polygons — what MaskMesh has always done. Uncomment and choose one of:
+    - `polygon` — the slicer's word: cell contact = inside an `EXCLUDE_OBJECT_DEFINE` projection. Works on any file the slicer annotates.
+    - `footprint` — the plastic's word: cells the layer-1 extrusion actually crossed, parsed from the file being printed. Sheds probes the projection only implies (bridges, overhangs, tapered parts) and sees contact the projection doesn't (brims); needs a loaded print file.
+    - `island-bbox` — footprint's coarse form: one rectangle per connected contact chunk, so coverage comes back boxy. Mostly diagnostics; can equal stock on long diagonal parts.
+    - `hybrid` — footprint AND polygon: a cell is probed only when both rules agree. The derived modes' coverage claim bounded by the projection; on files with clean annotations it matches `footprint` cell-for-cell.
+    Any hiccup reading the first layer (unparsable file, nothing loaded) runs the `polygon` rule instead — a fallback can only add coverage, never lose it — and the status line says so: `source=polygon (fallback: no print file loaded)`.
+- Margin — a cell is probed if it is inside an object polygon or within the margin of an edge; cells beyond it are reconstructed from the probed ring (for the derived sources, the same margin dilates the measured contact):
   - `mask_margin_factor:` The auto margin as a fraction of one adapted probe spacing, so the ring widens and narrows with mesh density automatically. By default this value is `0.5`. Raise it for a wider probed ring (more probes, closer to stock behavior); lower it to spend fewer probe points.
   - `mask_margin_cap:` The ceiling, in millimeters, on that auto margin. By default this value is `25.0`. It only binds on coarse lattices, where half a probe spacing would otherwise reach far across empty bed; raise it if you want the wider ring probed there anyway.
   - `mask_margin:` Shipped commented out. Uncomment it to pin a fixed distance in millimeters, which bypasses the auto rule (and its cap) entirely — useful when you want the exact behavior of a fixed-mm adaptive margin.
@@ -85,10 +93,10 @@ Run `MASKMESH_STATUS` after a calibrate:
 ```
 mask_mesh: hooks armed=True enable=True margin=auto (factor 0.50 cap 25.0, derived 19.17 on last masked run)
 klipper=fe4eb8659a known_good=True
-last calibrate: masked=True kept=8/49
+last calibrate: masked=True kept=8/49 source=polygon
 ```
 
-`kept=8/49` is how many cells were actually probed; the rest were reconstructed at the derived margin. A `— <reason>` suffix on that last line says why a calibrate reverted to the full grid.
+`kept=8/49` is how many cells were actually probed; the rest were reconstructed at the derived margin. `source=` is which object rule actually ran — a derived mode that fell back reports `source=polygon (fallback: ...)`, never the configured word. With a derived source the line also carries the contact-island count, e.g. `source=footprint islands=2`. A `— <reason>` suffix on that last line says why a calibrate reverted to the full grid.
 
 ## Commands
 
@@ -102,6 +110,8 @@ last calibrate: masked=True kept=8/49
 
 * **The mask is on, but the calibrate ran the full grid.**
   Read the `— <reason>` suffix on the `last calibrate` line in `MASKMESH_STATUS`: e.g. `no object polygons available` (your slicer didn't emit `EXCLUDE_OBJECT_DEFINE` lines), or `calibrate ran non-adaptive (pass ADAPTIVE=1 to mask)`.
+* **A derived `object_source` keeps reporting `source=polygon (fallback: ...)`.**
+  The first layer could not be read from the print in progress, so the safe superset ran. `no print file loaded` means the calibrate ran outside a print (the file is only known mid-print); `cannot read` / a parse error names the file problem. `grep mask_mesh klippy.log` shows the run-detail line with segment and cell counts for whichever rule ran.
 * **Klipper config errors on startup.**
   Usually a seam mismatch, or a second plugin that renames `BED_MESH_CALIBRATE` (KAMP's `Adaptive_Meshing` does too; one rename per command is allowed, so uninstall KAMP first — the installer detects it in your include tree).
 * **Status shows `known_good=False`.**
