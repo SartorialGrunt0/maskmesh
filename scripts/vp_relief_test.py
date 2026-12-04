@@ -324,7 +324,10 @@ def main():
             if pst in ("idle", "complete"):
                 break
             time.sleep(2)
-        assert pst == "idle", f"bridge file did not finish (state {pst})"
+        # klipper's file-end job_state surfaces as 'complete'; 'idle'
+        # appears once a later command clears the print context
+        assert pst in ("idle", "complete"), \
+            f"bridge file did not finish (state {pst})"
 
         with urllib.request.urlopen(
                 "http://localhost:7125/printer/objects/query?mask_mesh") as r:
