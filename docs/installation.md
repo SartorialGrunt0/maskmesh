@@ -139,7 +139,9 @@ meshing — the opt-out is pinned by a test, not by prose.
 ## Troubleshooting chain
 
 1. `MASKMESH_STATUS` — hooks armed, version warranty, margin policy and the
-   last derived value, last calibrate `masked/kept/total — reason`.
+   last derived value, last calibrate `masked/kept/total source=… — reason`
+   (derived object sources add `islands=N`, or a `(fallback: …)` note when a
+   derived source fell back to polygons — see configuration.md).
 2. `grep mask_mesh klippy.log` — fallback reasons plus the file-only
    `run detail:` line (polygons, bbox, margin, exact probed-cell list).
 3. `BED_MESH_PROFILE LIST` — confirms what bed_mesh actually stored.

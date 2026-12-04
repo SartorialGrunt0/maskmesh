@@ -33,6 +33,10 @@ ck "S1 printer.cfg untouched" "[[ '$md5a' == \$(md5sum '$R/s1/printer_data/confi
 ck "S1 prints NEXT STEP" "grep -q 'NEXT STEP' '$R/s1.log'"
 ck "S1 names the include line" "grep -qF '[include maskmesh/mask_mesh_settings.cfg]' '$R/s1.log'"
 ck "S1 no backup file" "! ls '$R/s1/printer_data/config/'*.maskmesh-bak* >/dev/null 2>&1"
+ck "S1 first_layer extra installed" "[[ -f '$R/s1/klipper/klippy/extras/first_layer.py' ]]"
+# object_source must ship INACTIVE: a commented line keeps default
+# 'polygon' = byte-identical behavior (dark-ship law, plan Phase 1)
+ck "S1 shipped object_source line commented" "grep -qE '^#[[:space:]]*object_source' '$R/s1/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
 
 # ---- S2: idempotent upgrade, still zero printer.cfg writes
 "$REPO/install.sh" --klipper-dir "$R/s1/klipper" --config-dir "$R/s1/printer_data/config" >>"$R/s1.log" 2>&1; rc=$?
@@ -49,7 +53,7 @@ ck "S3 install ok" "[[ $rc -eq 0 ]]"
 ck "S3 uninstall ok" "[[ $rc -eq 0 ]]"
 md5b=$(md5sum "$R/s3/printer_data/config/printer.cfg" | cut -d' ' -f1)
 ck "S3 byte-identical uninstall" "[[ '$md5a' == '$md5b' ]]"
-ck "S3 both extras removed" "[[ ! -f '$R/s3/klipper/klippy/extras/mask_mesh.py' && ! -f '$R/s3/klipper/klippy/extras/mask_geometry.py' ]]"
+ck "S3 both extras removed" "[[ ! -f '$R/s3/klipper/klippy/extras/mask_mesh.py' && ! -f '$R/s3/klipper/klippy/extras/mask_geometry.py' && ! -f '$R/s3/klipper/klippy/extras/first_layer.py' ]]"
 ck "S3 mode preserved" "[[ \$(stat -c %a '$R/s3/printer_data/config/printer.cfg') == 644 ]]"
 ck "S3 no include note when include absent" "! grep -q 'still included' '$R/s3.log'"
 
@@ -214,6 +218,7 @@ ck "S15 install ok" "[[ $rc -eq 0 ]]"
 ck "S15 no ADAPTIVE injection" "! grep -q \"'ADAPTIVE' not in params\" '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
 ck "S15 raise gated on ADAPTIVE" "grep -qF \"'ADAPTIVE' in params and params['ADAPTIVE']|int != 0\" '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
 ck "S15 still captures polygons" "grep -q 'MASKMESH_SET POLYGONS' '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
+ck "S15 staging gated on ADAPTIVE" "grep -q '^    MASKMESH_SET' '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
 ck "S15 forward line exists" "grep -q '^[[:space:]]*_BED_MESH_CALIBRATE' '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
 ck "S15 forward line injects nothing" "! grep '^[[:space:]]*_BED_MESH_CALIBRATE' '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg' | grep -q ADAPTIVE"
 
@@ -231,7 +236,7 @@ chmod 755 "$R/s17/printer_data/config"
 ck "S17 uninstall exits 0 despite read-only dir" "[[ $rc -eq 0 ]]"
 ck "S17 warns backup failed" "grep -q 'could not back up' '$R/s17-un.log'"
 ck "S17 tuned settings file kept (fail closed)" "grep -q 'mask_margin: 7.0' '$R/s17/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
-ck "S17 extras still removed" "[[ ! -f '$R/s17/klipper/klippy/extras/mask_mesh.py' ]] && [[ ! -f '$R/s17/klipper/klippy/extras/mask_geometry.py' ]]"
+ck "S17 extras still removed" "[[ ! -f '$R/s17/klipper/klippy/extras/mask_mesh.py' ]] && [[ ! -f '$R/s17/klipper/klippy/extras/mask_geometry.py' ]] && [[ ! -f '$R/s17/klipper/klippy/extras/first_layer.py' ]]"
 
 echo "-----"
 echo "PASS=$PASS FAIL=$FAIL"

@@ -14,6 +14,7 @@ This file is yours to edit — an edited copy is kept on upgrade.
 | `mask_margin_factor` | `0.5` | derived margin = `factor × d`, where `d` is the larger adapted probe spacing of this calibrate. |
 | `mask_margin_cap` | `25.0` | upper bound (mm) on the derived margin, so coarse lattices don't dilate into a near-full grid. |
 | `verbose` | `True` | echo calibrate diagnostics into the console/gcode response, not only `klippy.log`. |
+| `object_source` | `polygon` (commented out in the shipped file) | how bed contact is decided: `polygon` = the slicer's projection polygons (the shipped behavior, byte-identical); `footprint` = first-layer extrusion occupancy, parsed from the file under print (prunes overhang/bridge shadow, keeps brim/raft contact); `island-bbox` = each connected footprint island's bounding box; `hybrid` = footprint ∧ polygon (a cell is kept only if BOTH signals claim contact). Derived sources parse only layer 1 (~ms) and **fail safe**: any parse failure, missing file or unloaded print falls back to the polygon path — which probes a superset — with the reason visible in `MASKMESH_STATUS`. The `polygon` default is deliberate: derived modes are opt-in until the real-device A/B ships a new default. |
 
 The margin is the only knob that changes *what* gets probed; the derivation is
 explained in [how-it-works](how-it-works.md) and its cost in
@@ -31,12 +32,15 @@ Always safe, and the right first command after a restart:
 ```
 mask_mesh: hooks armed=True enable=True margin=auto (factor 0.50 cap 25.0, derived 19.17 on last masked run)
 klipper=fe4eb8659a known_good=True
-last calibrate: masked=True kept=8/49
+last calibrate: masked=True kept=8/49 source=polygon
 ```
 
 `known_good` is the warranty flag for an untested klipper revision; the
 `— <reason>` suffix on the last line appears whenever masking fell back to the
 full grid, and `kept/total` are the real grid numbers of that calibrate.
+`source=` names the object source that actually ran; derived modes add
+`islands=N`, and a derived mode that fell back to `polygon` carries the
+`(fallback: …)` note inline.
 
 ### `MASKMESH_SET`
 
@@ -105,3 +109,14 @@ Each records its reason, so `MASKMESH_STATUS` always explains itself:
 | fewer than 3 cells survive margin growth | `mask selected N cells (<3) after margin growth — full grid probed, every cell measured` |
 | mask keeps every cell | `mask kept every lattice cell` |
 | probed count ≠ plan | `finalize length mismatch — raw passthrough to stock` |
+
+Derived `object_source` modes have one more fallback class that does **not**
+disable masking — it keeps masking, from the polygon source (a superset, so
+the fallback can only add coverage), and says so on the status line as
+`source=polygon (fallback: <why>)`. The `<why>` strings, verbatim:
+`no [virtual_sdcard] configured`, `no print file loaded`,
+`no layer marker found — cannot establish layer-1 boundary`,
+`cannot read <path> (<os error>)`, `gcode read failed mid-file: <error>`,
+`cannot read gcode file: <error>`, plus any arc-ambiguity message from the
+parser. The calibrate itself was masked — `masked=True` — so the line has no
+`— <reason>` suffix; the note replaces it.

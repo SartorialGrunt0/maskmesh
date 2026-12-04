@@ -37,12 +37,14 @@ class _Err(Exception):
 class FakePrinter:
     config_error = _Err
 
-    def __init__(self, bed_mesh=None, exclude=None):
+    def __init__(self, bed_mesh=None, exclude=None, vsd=None):
         self.objects = {'gcode': FakeGcode()}
         if bed_mesh is not None:
             self.objects['bed_mesh'] = bed_mesh
         if exclude is not None:
             self.objects['exclude_object'] = exclude
+        if vsd is not None:
+            self.objects['virtual_sdcard'] = vsd
         self.handlers = {}
 
     def lookup_object(self, name, default=None):
@@ -54,17 +56,43 @@ class FakePrinter:
     def register_event_handler(self, ev, cb):
         self.handlers[ev] = cb
 
+    def get_reactor(self):
+        # mirrors klippy.py:43 — a METHOD returning a reactor object,
+        # so product code that misuses it (getattr without calling)
+        # fails here exactly as it fails on the printer
+        return FakeReactor()
+
+
+class FakeReactor:
+    def monotonic(self):
+        return 0.0
+
 
 class FakeGcode:
+    def __init__(self):
+        self.msgs = []
+
     def register_command(self, name, cb, desc=None):
         pass
 
     def respond_info(self, msg):
-        pass
+        self.msgs.append(msg)
+
+
+class FakeVsd:
+    """virtual_sdcard surface mask_mesh reads: the status file_path key
+    (klipper's own get_status shape)."""
+
+    def __init__(self, file_path=None):
+        self.file_path = file_path
+
+    def get_status(self, eventtime=None):
+        return {"file_path": self.file_path}
 
 
 class FakeGcmd(dict):
-    """Klipper's extended-params gcmd surface, minimally."""
+    """Klipper's extended-params gcmd surface, minimally (respond_info
+    captures for status-line pins)."""
 
     def get(self, key, default=None):
         return dict.get(self, key, default)
@@ -198,6 +226,17 @@ class FakeConfig:
     def getfloat(self, key, default, **kw):
         return self.options.get(key, default)
 
+    def getchoice(self, key, choices, default=None, **kw):
+        # klipper contract: unknown value = config error; absent = default
+        if key not in self.options:
+            return default
+        val = self.options[key]
+        if val not in choices:
+            raise self.printer.config_error(
+                "Option '%s' in section 'mask_mesh' is not a valid choice"
+                % key)
+        return val
+
 
 XS = [50.0, 100.0, 150.0, 200.0]
 YS = XS
@@ -205,12 +244,14 @@ YS = XS
 
 def make(enabled=True, zref_mode=ZREF_DISABLED, zero_ref_pos=None,
          is_round=False, adaptive_ok=True, exclude=None, options=None,
-         v13=False):
+         v13=False, gcode_file=None):
     pm = FakeProbeManager(XS, YS, zref_mode=zref_mode,
                           zero_ref_pos=zero_ref_pos, is_round=is_round)
     cls = FakeBedMeshV13 if v13 else FakeBedMesh
     bmc = cls(pm, adaptive_ok=adaptive_ok)
-    printer = FakePrinter(bed_mesh=FakeWrap(bmc), exclude=exclude)
+    printer = FakePrinter(bed_mesh=FakeWrap(bmc), exclude=exclude,
+                          vsd=FakeVsd(gcode_file or None)
+                          if gcode_file is not None else None)
     bmc._printer = printer   # stock-shape fakes see the printer too
     # klippy reality: ProbePointsHelper stores the BOUND finalize cb
     pm.probe_helper.finalize_callback = bmc.probe_finalize  # pyright: ignore[reportAttributeAccessIssue]
@@ -747,3 +788,176 @@ def test_seam_preflight_requires_is_round():
     mm = mm_mod.MaskMesh(FakeConfig(printer, {'mask_enable': True}))
     with pytest.raises(_Err):
         mm._handle_connect()
+
+
+# ----------------------------------------------------------------------
+# object_source (Phase 1, plan 2026-12-03): the four-mode menu wired
+# through the REAL mask path. Fixtures are 4x4 lattices (XS/YS=50..200):
+#   arch   = upside-down-U class: projection covers the whole bed, layer
+#            1 contacts only the two leg columns -> polygon keeps 16,
+#            every derived mode keeps 8 (the whole product case).
+#   brim   = Q1 class: a purge/brim line across row 0 outside every
+#            polygon + a 4-cell blob inside -> footprint keeps 8 (and
+#            says so), hybrid's AND trims to 4.
+
+ARCH_POLY = [[40, 40], [210, 40], [210, 210], [40, 210]]
+LEGS_A = [[40, 40], [60, 40], [60, 160], [40, 160]]
+LEGS_B = [[190, 40], [210, 40], [210, 160], [190, 160]]
+BLOB_POLY = [[80, 80], [200, 80], [200, 200], [80, 200]]
+
+
+def _write_gcode(tmp_path, lines):
+    p = tmp_path / "plate.gcode"
+    p.write_text("\n".join(lines) + "\n")
+    return str(p)
+
+
+def _arch_gcode(tmp_path):
+    import itertools
+    e = itertools.count(0.5, 0.5)            # absolute E, always rising
+    leg_rows = []
+    for y in (50.0, 100.0, 150.0, 200.0):
+        leg_rows += ["G1 X45 Y%.0f F5000" % y,
+                     "G1 X55 Y%.0f E%.1f F1200" % (y, next(e)),
+                     "G1 X195 Y%.0f F5000" % y,
+                     "G1 X205 Y%.0f E%.1f" % (y, next(e))]
+    return _write_gcode(tmp_path, [";LAYER_CHANGE",
+                                   "EXCLUDE_OBJECT_DEFINE NAME=arch "
+                                   "POLYGON=%s" % json.dumps([ARCH_POLY]),
+                                   "G1 Z0.2 F600"] + leg_rows +
+                                   [";LAYER_CHANGE"])
+
+
+def _brim_gcode(tmp_path):
+    return _write_gcode(tmp_path, [
+        ";LAYER_CHANGE",
+        "EXCLUDE_OBJECT_DEFINE NAME=a POLYGON=%s" % json.dumps(LEGS_A),
+        "EXCLUDE_OBJECT_DEFINE NAME=b POLYGON=%s" % json.dumps(LEGS_B),
+        "G1 X45 Y50 F5000", "G1 X205 Y50 E1 F1200",     # brim, row 0
+        "G1 X100 Y100 F5000", "G1 X150 Y100 E2",
+        "G1 X100 Y150 F5000", "G1 X150 Y150 E3",
+        ";LAYER_CHANGE"])
+
+
+def _run_source(tmp_path, source, gcode, polys, margin=0.0):
+    opts = {'mask_margin': margin}
+    if source is not None:
+        opts['object_source'] = source
+    mm, pm, bmc = make(options=opts, gcode_file=gcode)
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=json.dumps(polys)))
+    mm._adaptive = True
+    pm.probe_helper.points = _serpentine(pm.base, XS, YS)
+    msgs = []
+    mm._respond = msgs.append            # capture the echo channel
+    mm._apply_mask(pm)
+    return mm, pm, msgs
+
+
+def test_object_source_default_is_polygon_and_never_parses(tmp_path):
+    # dark-ship law: with no object_source set, a loaded gcode must not
+    # change a single kept cell (S15-era behavior, byte-identical)
+    mm, pm, msgs = _run_source(tmp_path, None, _arch_gcode(tmp_path),
+                               [ARCH_POLY])
+    assert mm.get_status(0)['source'] == 'polygon'
+    assert len(pm.probe_helper.points or []) == len(pm.base)  # keeps everything
+    assert not any('source=' in m for m in msgs)
+
+
+def test_object_source_rejects_unknown_value():
+    printer = FakePrinter(bed_mesh=FakeWrap(FakeBedMesh(
+        FakeProbeManager(XS, YS))))
+    with pytest.raises(_Err):
+        mm_mod.MaskMesh(FakeConfig(printer, {'mask_enable': True,
+                                            'object_source': 'vibes'}))
+
+
+def test_footprint_prunes_the_arch_shadow(tmp_path):
+    # the product case, runtime: polygon keeps 16 (all 'inside' the
+    # arch), footprint keeps the 8 cells plastic actually touches
+    mm, pm, _ = _run_source(tmp_path, 'footprint', _arch_gcode(tmp_path),
+                            [ARCH_POLY])
+    assert len(pm.probe_helper.points or []) == 8
+    run = mm.get_status(0)
+    assert run['masked'] and run['kept'] == 8 and run['total'] == 16
+    assert run['source'] == 'footprint'
+    assert mm._last_run['islands'] == 2
+
+
+def test_hybrid_ands_the_two_signals(tmp_path):
+    mm, pm, _ = _run_source(tmp_path, 'hybrid', _arch_gcode(tmp_path),
+                            [ARCH_POLY])
+    assert len(pm.probe_helper.points or []) == 8     # AND here = footprint
+    assert mm._last_run['source'] == 'hybrid'
+
+
+def test_island_bbox_mode_selects_the_box_set(tmp_path):
+    mm, pm, _ = _run_source(tmp_path, 'island-bbox',
+                            _arch_gcode(tmp_path), [ARCH_POLY])
+    assert len(pm.probe_helper.points or []) == 8     # two leg-column boxes
+    assert mm._last_run['islands'] == 2
+
+
+def test_footprint_keeps_brim_contact_and_says_so(tmp_path):
+    # Q1 policy as implemented: derived modes KEEP out-of-polygon
+    # contact (it is plastic) but the containment line names the count,
+    # an XY, and the verdict — never silent either way
+    mm, pm, msgs = _run_source(tmp_path, 'footprint',
+                               _brim_gcode(tmp_path), [BLOB_POLY])
+    assert len(pm.probe_helper.points or []) == 8     # 4 blob + 4 brim
+    assert any('containment' in m and '4 contact' in m and '50.0,50.0' in m
+               and 'footprint' in m for m in msgs)
+
+
+def test_hybrid_brim_is_trimmed_by_the_and(tmp_path):
+    mm, pm, msgs = _run_source(tmp_path, 'hybrid', _brim_gcode(tmp_path),
+                               [BLOB_POLY])
+    assert len(pm.probe_helper.points or []) == 4     # brim row dropped
+    assert any('containment' in m and 'AND' in m for m in msgs)
+
+
+def test_no_loaded_file_falls_back_to_polygon_loudly(tmp_path):
+    # gcode_file='' = vsd present, no file loaded (print not started)
+    mm, pm, msgs = _run_source(tmp_path, 'footprint', '', [ARCH_POLY])
+    assert len(pm.probe_helper.points or []) == len(pm.base)   # polygon path
+    assert any('first layer unavailable' in m and 'no print file loaded'
+               in m for m in msgs)
+    assert mm._last_run['source'] == 'polygon'
+    assert 'fallback' in mm._last_run['source_note']
+    g = FakeGcmd()
+    mm.cmd_MASKMESH_STATUS(g)
+    assert 'source=polygon (fallback: no print file loaded)' \
+        in g['_responses'][-1]
+
+
+def test_unparsable_file_falls_back_to_polygon(tmp_path):
+    gcode = _write_gcode(tmp_path, ["G1 X50 Y50 E1 F1200",   # no markers
+                                    "G1 X150 Y50 E2"])
+    mm, pm, msgs = _run_source(tmp_path, 'hybrid', gcode, [ARCH_POLY])
+    assert len(pm.probe_helper.points or []) == len(pm.base)
+    assert any('layer marker' in m for m in msgs)
+    assert mm._last_run['source'] == 'polygon'
+
+
+def test_derived_floor_still_degrades_to_full_grid(tmp_path):
+    # two contact cells, margin pinned 0 so growth cannot save it ->
+    # the same (<3) full-grid law as the polygon path, stamped source
+    gcode = _write_gcode(tmp_path, [";LAYER_CHANGE",
+                                    "G1 X45 Y50 F5000",
+                                    "G1 X55 Y50 E0.5 F1200",
+                                    "G1 X195 Y50 F5000",
+                                    "G1 X205 Y50 E1.0",
+                                    ";LAYER_CHANGE"])
+    mm, pm, msgs = _run_source(tmp_path, 'footprint', gcode, [ARCH_POLY])
+    assert mm.get_status(0)['masked'] is False
+    assert '(<3)' in mm._last_run['reason']
+    assert mm._last_run['source'] == 'footprint'
+
+
+def test_status_line_reports_source_and_islands(tmp_path):
+    mm, pm, _ = _run_source(tmp_path, 'footprint', _arch_gcode(tmp_path),
+                            [ARCH_POLY])
+    g = FakeGcmd()
+    mm.cmd_MASKMESH_STATUS(g)
+    txt = g['_responses'][-1]
+    assert 'source=footprint islands=2' in txt
+    assert 'kept=8/16' in txt

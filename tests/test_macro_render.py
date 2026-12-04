@@ -48,8 +48,21 @@ def test_body_has_no_jinja_comments():
 def test_bare_calibrate_renders_stock_forward():
     out = _render({}, enable=True, objs=[])
     assert "_BED_MESH_CALIBRATE" in out
-    assert "MASKMESH_SET POLYGONS='[]'" in out
+    # zero-touch forwarding (rig incident 2026-12-04: staging ran on
+    # EVERY calibrate, so a stale garbage object could raise and break
+    # stock meshing — a bare call must never touch MaskMesh at all)
+    assert "MASKMESH_SET" not in out
     assert "ADAPTIVE" not in out       # no injection, period
+
+
+def test_bare_calibrate_immune_to_stale_objects():
+    # double-wrapped (garbage) polygons sitting in exclude_object state
+    # from an interrupted print must not reach the ring validator on a
+    # bare calibrate
+    junk = [{"polygon": [[[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]]]}]
+    out = _render({}, enable=True, objs=junk)
+    assert "MASKMESH_SET" not in out
+    assert "_BED_MESH_CALIBRATE" in out
 
 
 def test_adaptive_captures_live_polygons():

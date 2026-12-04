@@ -28,7 +28,9 @@ Stock adaptive has the identical blind spot (same polygon source, same lattice
 idea), so this is **no regression**, and comparisons stay fair. But the promise
 is: *"probe near the print's XY sweep"* — never *"probe under the plastic"*.
 Candidates for v2: centroid-keep per object (one cell, cheap, harmless on rings)
-or first-layer extrusion-envelope parsing for true contact area.
+or first-layer extrusion-envelope parsing for true contact area — the latter is
+prototyped and measured on the `feature/first-layer-geometry` branch (parser
+core plus a four-mode gate report; not shipped, no config option yet).
 
 ## Margin: derived, and what it costs
 

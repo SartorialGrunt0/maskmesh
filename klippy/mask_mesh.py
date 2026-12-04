@@ -26,7 +26,14 @@ try:
 except ImportError:      # standalone import (unit tests run outside klippy)
     import mask_geometry as mg
 
+try:
+    from . import first_layer as fl
+except ImportError:
+    import first_layer as fl
+
 KNOWN_GOOD = ("fe4eb865", "29d4ec2")
+
+OBJECT_SOURCES = ("polygon", "footprint", "island-bbox", "hybrid")
 
 # bed_mesh.ZrefMode is a plain int-constant class (bed_mesh.py:318);
 # str(mode) is '2', NEVER '...PROBE' — compare numerically.
@@ -67,6 +74,13 @@ class MaskMesh:
                                           minval=0.0)
         self._last_margin = None
         self.verbose = config.getboolean('verbose', True)
+        # how the mask decides where the object touches the bed (plan
+        # 2026-12-03): 'polygon' is the shipped behavior, byte-identical
+        # and the DEFAULT — the derived modes ship dark until the
+        # Phase-2 real-device A/B flips the default (Cliff's gate).
+        self.object_source = config.getchoice(
+            'object_source', {name: name for name in OBJECT_SOURCES},
+            default='polygon')
         self.gcode = self.printer.lookup_object('gcode')
         # per-run state
         self._polygons = []
@@ -116,7 +130,10 @@ class MaskMesh:
                 'margin_auto': self.margin is None,
                 'masked': run['masked'],
                 'kept': run['kept'],
-                'total': run['total']}
+                'total': run['total'],
+                # the source the LAST calibrate actually used (a derived
+                # mode that fell back reports 'polygon', not the config)
+                'source': run.get('source', self.object_source)}
 
     def cmd_MASKMESH_SET(self, gcmd):
         raw = gcmd.get('POLYGONS', '[]')
@@ -141,7 +158,7 @@ class MaskMesh:
         gcmd.respond_info(
             "mask_mesh: hooks armed=%s enable=%s margin=%s\n"
             "klipper=%s known_good=%s\n"
-            "last calibrate: masked=%s kept=%d/%d%s"
+            "last calibrate: masked=%s kept=%d/%d source=%s%s%s%s"
             % (self._hooks_ok, self.enable,
                ("auto (factor %.2f cap %.1f%s)"
                 % (self.margin_factor, self.margin_cap,
@@ -153,6 +170,11 @@ class MaskMesh:
                bool(ver) and any(str(ver).startswith(h)
                                 for h in KNOWN_GOOD),
                run['masked'], run['kept'], run['total'],
+               run.get('source', self.object_source),
+               "" if run.get('islands') is None
+               else " islands=%d" % run['islands'],
+               "" if not run.get('source_note')
+               else " (%s)" % run['source_note'],
                "" if not run.get('reason') else
                " — " + run['reason']))
 
@@ -330,6 +352,36 @@ class MaskMesh:
         # silently drops them and misattributes the reason)
         return polys or None
 
+    def _layer1_segments(self):
+        """Layer-1 contact segments from the file under print
+        (virtual_sdcard's status file_path). The calibrate runs from the
+        print-start macro while the file sits on disk, and the parser
+        stops at end-of-layer-1 (~1-2k lines of a 32 MB slice — spike
+        measured, plan §Task 1.2). Any failure returns (None, reason):
+        the caller falls back to the polygon source, which probes a
+        SUPERSET of every derived set — fallback can never silently
+        lose coverage."""
+        vsd = self.printer.lookup_object('virtual_sdcard', None)
+        if vsd is None:
+            return None, "no [virtual_sdcard] configured"
+        try:
+            # klippy's Printer.get_reactor is a METHOD (klippy.py:43):
+            # getattr(printer,'get_reactor') is the bound function and
+            # .monotonic() on it dies on any real printer (rig,
+            # 2026-12-04 — hidden while fakes lacked the method)
+            when = self.printer.get_reactor().monotonic()
+            path = vsd.get_status(when).get('file_path')
+        except Exception as exc:            # status surface moved
+            return None, "virtual_sdcard status unreadable (%s)" % exc
+        if not path:
+            return None, "no print file loaded"
+        try:
+            return fl.parse_first_layer(str(path)), None
+        except fl.FirstLayerError as exc:
+            return None, str(exc)
+        except OSError as exc:
+            return None, "cannot read %s (%s)" % (path, exc.strerror or exc)
+
     def _apply_mask(self, pm):
         # live state takes precedence; MASKMESH_SET polygons are
         # consumed exactly once (no silent stale mask on a later
@@ -393,15 +445,50 @@ class MaskMesh:
             self._disable("all polygons outside the mesh area (stale"
                           " defines or bad coords?)", total=len(base))
             return
+        source = self.object_source
+        source_note = None
+        islands_n = None
+        fp_mem = segs = None
+        derived_detail = None
+        if source != 'polygon':
+            segs, why = self._layer1_segments()
+            if segs is None:
+                # fail-safe direction (plan law): the polygon set is a
+                # superset of every derived set, so falling back can
+                # only ADD coverage — and it says so in log, console
+                # echo and MASKMESH_STATUS, never silently
+                self._respond("object_source '%s': first layer unavailable"
+                              " (%s) — polygon source used" % (source, why))
+                source_note = "fallback: %s" % why
+                source = 'polygon'
         membership = path = None
         for _ in range(3):
-            membership = mg.build_membership(xs, ys, polys, margin)
-            forced = mg.ensure_min_coverage(membership, xs, ys,
-                                           polys, margin)
-            if forced:
-                self._respond("min-coverage: %d nearest cell(s) kept"
-                              " for object(s) between lattice points"
-                              % len(forced))
+            if source == 'polygon':
+                membership = mg.build_membership(xs, ys, polys, margin)
+                forced = mg.ensure_min_coverage(membership, xs, ys,
+                                                polys, margin)
+                if forced:
+                    self._respond("min-coverage: %d nearest cell(s) kept"
+                                  " for object(s) between lattice points"
+                                  % len(forced))
+            else:
+                # ONE truth table with the corpus instrument, shared
+                # through first_layer.derived_masks; margin dilates BOTH
+                # terms (Q3 ruling 2026-12-04 — polygon-only dilation
+                # thins bridge-leg margins). ensure_min_coverage stays
+                # polygon-path-only: its job (objects between lattice
+                # points) is defined on polygons, and the instrument
+                # never forced derived sets (parity, not omission).
+                fp_mem, hy_mem, dinfo = fl.derived_masks(
+                    xs, ys, segs, polys, margin)
+                membership = {"footprint": fp_mem, "hybrid": hy_mem,
+                              "island-bbox": dinfo["bbox_mem"]}[source]
+                islands_n = dinfo["islands"]
+                derived_detail = (" segs=%d cells=%d islands=%d"
+                                  " outside=%d" % (len(segs or []),
+                                                   dinfo["cells"],
+                                                   dinfo["islands"],
+                                                   dinfo["outside"]))
             path = mg.plan_probe_path(membership)
             if len(path) >= 3:
                 break
@@ -415,7 +502,29 @@ class MaskMesh:
             self._disable("mask selected %d cells (<3) after margin growth —"
                           " full grid probed, every cell measured" % len(path or []),
                           total=len(base))
+            self._stamp_source(source, islands_n, source_note)
             return
+        if fp_mem is not None:
+            # containment evidence (Q1): how much first-layer contact
+            # the polygons do NOT vouch for, and what this mode does
+            # about it — the brim question made visible, never decided
+            # silently. hybrid's AND trims; footprint/island-bbox keep.
+            # (fp_mem is exactly the "derived source actually ran" gate:
+            # a fallback resets source to polygon before the loop, so
+            # this block cannot fire on the polygon path.)
+            poly_mem = mg.build_membership(xs, ys, polys, margin)
+            outside = sorted((xs[c], ys[r])
+                             for r in range(len(ys)) for c in range(len(xs))
+                             if fp_mem[r][c] and not poly_mem[r][c])
+            if outside:
+                verdict = {
+                    "footprint": "kept by the footprint (plastic's word)",
+                    "hybrid": "dropped by the AND",
+                    "island-bbox": "kept by the island boxes"}[source]
+                self._respond("containment: %d contact cell(s) outside"
+                              " every polygon (e.g. %.1f,%.1f) — %s"
+                              % (len(outside), outside[0][0],
+                                 outside[0][1], verdict))
         plan = mg.build_fill_plan(base, membership, path, xs, ys)
         if len(plan['path']) == len(base):
             # mask keeps everything: stock path, stock finalize — still
@@ -424,6 +533,7 @@ class MaskMesh:
             self._last_run = {'masked': False, 'kept': len(base),
                               'total': len(base),
                               'reason': "mask kept every lattice cell"}
+            self._stamp_source(source, islands_n, source_note)
             return
         # re-issue the probe path through the PUBLIC api. Stock appends
         # the zero reference as the LAST path point in ZrefMode.PROBE
@@ -441,9 +551,13 @@ class MaskMesh:
                       'base_points': base}
         self._last_run = {'masked': True, 'kept': len(plan['path']),
                           'total': len(base)}
+        self._stamp_source(source, islands_n, source_note)
         self._respond("masked calibrate: %d/%d cells probed "
-                      "(margin %.2f %s)"
-                      % (len(plan['path']), len(base), margin, mode))
+                      "(margin %.2f %s%s)"
+                      % (len(plan['path']), len(base), margin, mode,
+                         "" if source == 'polygon'
+                         else " source=%s islands=%s"
+                         % (source, islands_n)))
         # file-only run detail: greppable ground truth for first-layer
         # debugging (which cells, which polygons, what margin)
         bbox = "none"
@@ -453,10 +567,21 @@ class MaskMesh:
             bbox = "%.1f,%.1f-%.1f,%.1f" % (min(fx), min(fy),
                                            max(fx), max(fy))
         logging.info("mask_mesh: run detail: %d polygon(s) bbox[%s];"
-                     " margin %.2f %s; probed cells: %s"
-                     % (len(polys), bbox, margin, mode,
+                     " margin %.2f %s; source=%s%s; probed cells: %s"
+                     % (len(polys), bbox, margin, mode, source,
+                        derived_detail or "",
                         " ".join("%.1f,%.1f" % (p[0], p[1])
                                  for p in plan['path'])))
+
+    def _stamp_source(self, source, islands_n, source_note):
+        # every post-resolution outcome says which source RAN — the
+        # config key alone would lie after a fallback (status law)
+        if self._last_run is not None:
+            self._last_run['source'] = source
+            if islands_n is not None:
+                self._last_run['islands'] = islands_n
+            if source_note:
+                self._last_run['source_note'] = source_note
 
     def _expand(self, plan, pm, positions):
         probed = list(positions)
