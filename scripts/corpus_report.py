@@ -64,11 +64,13 @@ def derived_masks(gx, gy, segs, polys, margin):
     runs on occupancy cells, island boxes are diagnostics only.
 
     Returns (footprint_mem, hybrid_mem, info) where mem grids follow
-    build_membership's [row][col] shape and info carries: islands,
-    island bboxes (diagnostics/pre-filter), raster cell count, `outside`
-    (contact cells with no projection coverage — the containment-guard
-    evidence per Q1), and cond_* (min kept over traversed rows/cols: the
-    fill-conditioning number for the ship gate)."""
+    build_membership's [row][col] shape and info carries: `bbox_mem`
+    (island-box membership — a menu mode since 2026-12-04: kept iff any
+    island box expanded by margin covers the point), islands, island
+    bboxes, raster cell count, `outside` (contact cells with no
+    projection coverage — the containment-guard evidence per Q1), and
+    cond_* (min kept over traversed rows/cols: the fill-conditioning
+    number for the ship gate)."""
     cells = rasterize(segs, gx, gy)
     isl = islands(cells)
     boxes = island_bboxes(isl, gx, gy)
@@ -85,10 +87,15 @@ def derived_masks(gx, gy, segs, polys, margin):
     poly_mem = build_membership(gx, gy, polys, margin)
     hybrid_mem = [[footprint_mem[r][c] and poly_mem[r][c]
                     for c in range(len(gx))] for r in range(len(gy))]
+    bbox_mem = [[any(b[0] - margin <= x <= b[2] + margin
+                     and b[1] - margin <= y <= b[3] + margin
+                     for b in boxes)
+                 for x in gx] for y in gy]
     info = {"islands": len(isl), "boxes": boxes, "cells": len(cells),
-            "outside": n_out,
+            "outside": n_out, "bbox_mem": bbox_mem,
             "cond_footprint": _conditioning(footprint_mem),
-            "cond_hybrid": _conditioning(hybrid_mem)}
+            "cond_hybrid": _conditioning(hybrid_mem),
+            "cond_bbox": _conditioning(bbox_mem)}
     return footprint_mem, hybrid_mem, info
 
 
@@ -149,7 +156,7 @@ def main(paths, margin="auto", mesh_min=(30, 30), mesh_max=(270, 270),
 
 
 def _derived_column(path, gx, gy, polys, object_source):
-    """Gate-evidence suffix for bbox/hybrid modes: kept + savings under
+    """Gate-evidence suffix for the derived modes: kept + savings under
     the derived mask, then islands/guard/conditioning detail."""
     try:
         segs = parse_first_layer(path)
@@ -158,15 +165,16 @@ def _derived_column(path, gx, gy, polys, object_source):
                " — shipped mode would fall back to polygon"
     fp_mem, hybrid_mem, info = derived_masks(gx, gy, segs, polys,
                                              derive_margin(gx, gy))
-    mem = fp_mem if object_source == "footprint" else hybrid_mem
+    mem = {"footprint": fp_mem, "hybrid": hybrid_mem,
+           "island-bbox": info["bbox_mem"]}[object_source]
     kept = len(plan_probe_path(mem))
     total = len(gx) * len(gy)
     tag = ""
     if kept < 3:
         kept = total            # floor: shipped rule falls back to full grid
         tag = " FLOOR->full-grid"
-    cond = info["cond_footprint"] if object_source == "footprint" \
-        else info["cond_hybrid"]
+    cond = info["cond_" + {"footprint": "footprint", "hybrid": "hybrid",
+                           "island-bbox": "bbox"}[object_source]]
     boxes = " ".join(f"[{b[0]:.0f},{b[1]:.0f}-{b[2]:.0f},{b[3]:.0f}]"
                      for b in info["boxes"])
     return (f"  {kept:>5} {100*(total-kept)/total:>7.1f}%" + tag +
@@ -188,9 +196,11 @@ if __name__ == "__main__":
     ap.add_argument("--mesh-max", default="270,270")
     ap.add_argument("--count", default="7,7")
     ap.add_argument("--object-source", default="polygon",
-                    choices=("polygon", "footprint", "hybrid"),
-                    help="polygon = shipped behavior; footprint/hybrid add "
-                         "the first-layer-derived gate-evidence column")
+                    choices=("polygon", "island-bbox", "footprint", "hybrid"),
+                    help="polygon = shipped behavior; the derived modes add "
+                         "the first-layer gate-evidence column (island-bbox: "
+                         "per-island rectangles; footprint: raw occupancy; "
+                         "hybrid: footprint AND polygon)")
     a = ap.parse_args()
     xy = lambda s: tuple(float(v) for v in s.split(","))
     main(a.paths, margin=a.margin if a.margin == "auto" else float(a.margin),

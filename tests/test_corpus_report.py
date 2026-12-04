@@ -71,14 +71,27 @@ def test_derived_masks_and_is_prunes_the_shadow():
     fp_mem, hybrid_mem, info = corpus_report.derived_masks(
         GRID, GRID, _footprint_segments(), [BAR], margin=0.0)
     # The shadow cell (row 1, col 2) sits inside the polygon but under NO
-    # extruded plastic — kept by polygon mode, pruned by footprint and
-    # hybrid. The feet's cells survive both.
+    # extruded plastic — kept by polygon mode, pruned by all three derived
+    # modes here (the shadow lies between the two foot boxes). Feet survive.
     assert fp_mem[1][2] is False
+    assert info["bbox_mem"][1][2] is False
     assert hybrid_mem[1][2] is False
     assert hybrid_mem[1][0] and hybrid_mem[1][6]      # feet survive
     # polygon mode's view of the same bar: rows 0 and 1, all 7 cols
     assert sum(1 if 0 <= y <= 50 else 0 for y in GRID) * 7 == 14
-    assert info["islands"] == 2                       # diagnostics only now
+    assert info["islands"] == 2
+
+
+def test_island_bbox_keeps_more_than_footprint_on_connected_shapes():
+    # The spanner family, small: ONE connected diagonal contact — the box
+    # around it is the whole square, occupancy is just the diagonal. This
+    # pins WHY island-bbox is the lossy description of footprint.
+    segs = [(0.0, 0.0, 300.0, 300.0)]
+    fp_mem, _, info = corpus_report.derived_masks(GRID, GRID, segs, [BAR],
+                                                  margin=0.0)
+    assert info["islands"] == 1
+    assert info["bbox_mem"][0][6] is True      # box corner: no plastic there
+    assert fp_mem[0][6] is False               # occupancy knows it
 
 
 def test_footprint_margin_dilates_from_segments_not_boxes():
