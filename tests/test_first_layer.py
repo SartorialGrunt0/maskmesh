@@ -438,3 +438,68 @@ def test_dilation_candidate_budget(monkeypatch):
                         lambda *a: (calls.append(a), real(*a))[1])
     fl.derived_masks(gx, gy, rng_segs, polys, 25.0)
     assert len(calls) < 4 * len(rng_segs)
+
+
+# --- chunked derivation (motion-safety wiring, rig 2026-12-07) --------
+# The derivation runs SYNCHRONOUSLY in the start_probe wrapper while a
+# print's move stream is live; even ~475 ms bucketed starved the MCU
+# (Timer too close on the wbrim rig arm). Fix: optional tick callbacks,
+# invoked every TICK_WORK units of parsed lines / rasterized+bucketed
+# segments, so the klippy caller can yield to the reactor between
+# chunks. Laws: tick NEVER changes the result; tick exceptions
+# propagate (the klippy-side catch turns them into the polygon-source
+# fallback); without tick the code path is unchanged.
+
+def _chunky_gcode(tmp_path, lines=20000):
+    g = tmp_path / "chunky.gcode"
+    body = [";LAYER_CHANGE"]
+    x = 10.0
+    e = 0.0
+    for i in range(lines // 2):
+        e += 0.01
+        body.append("G1 X%.3f Y10.0 E%.3f F3000"
+                    % (10.0 + (x := (x * 1.0001) % 200.0), e))
+        e += 0.01
+        body.append("G1 X%.3f Y14.0 E%.3f F3000" % (x, e))
+    body.append(";LAYER_CHANGE")
+    g.write_text("\n".join(body))
+    return str(g)
+
+
+def test_parse_tick_reports_and_changes_nothing(tmp_path):
+    path = _chunky_gcode(tmp_path)
+    ref = fl.parse_first_layer(path)
+    hits = []
+    got = fl.parse_first_layer(path, tick=lambda: hits.append(1))
+    assert got == ref
+    assert len(hits) >= 2          # 10k extruding lines / TICK_WORK lines
+    assert len(hits) < 10000       # chunked, not per-line
+
+
+def test_derived_masks_tick_reports_and_changes_nothing(tmp_path):
+    path = _chunky_gcode(tmp_path, lines=12000)
+    segs = fl.parse_first_layer(path)
+    gx = [50.0 * i for i in range(1, 7)]
+    gy = [50.0 * i for i in range(1, 7)]
+    polys = [[(0.0, 0.0), (350.0, 0.0), (350.0, 350.0), (0.0, 0.0)]]
+    a = fl.derived_masks(gx, gy, segs, polys, 12.0)
+    hits = []
+    b = fl.derived_masks(gx, gy, segs, polys, 12.0,
+                         tick=lambda: hits.append(1))
+    assert a[0] == b[0] and a[1] == b[1]
+    assert a[2]["cells"] == b[2]["cells"]
+    assert len(hits) >= 2
+
+
+def test_derived_masks_tick_exception_propagates(tmp_path):
+    class Boom(Exception):
+        pass
+    path = _chunky_gcode(tmp_path, lines=12000)
+    segs = fl.parse_first_layer(path)
+    gx = [50.0 * i for i in range(1, 7)]
+    gy = [50.0 * i for i in range(1, 7)]
+    polys = [[(0.0, 0.0), (350.0, 0.0), (350.0, 350.0), (0.0, 0.0)]]
+    def tick():
+        raise Boom()
+    with pytest.raises(Boom):
+        fl.derived_masks(gx, gy, segs, polys, 12.0, tick=tick)

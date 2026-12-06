@@ -64,8 +64,15 @@ class FakePrinter:
 
 
 class FakeReactor:
+    pauses = 0                     # class-level: get_reactor() is fresh per call
+
+    NOW = 0.0                      # mirrors Reactor.NOW (member-kind law)
+
     def monotonic(self):
         return 0.0
+
+    def pause(self, waketime):
+        FakeReactor.pauses += 1
 
 
 class FakeGcode:
@@ -961,3 +968,35 @@ def test_status_line_reports_source_and_islands(tmp_path):
     txt = g['_responses'][-1]
     assert 'source=footprint islands=2' in txt
     assert 'kept=8/16' in txt
+
+
+# --- chunked derivation wiring (motion-safety, rig 2026-12-07) --------
+# The derived path must hand first_layer a tick that yields to the
+# reactor (MCU 'Timer too close' on the wbrim rig arm: ~475 ms of
+# synchronous Python mid-print), and ANY tick raise (pause during a
+# cancel) must fall back to the polygon source, never crash the
+# calibrate. TICK_WORK is shrunk so the small fixtures actually chunk.
+
+def test_derived_path_yields_to_reactor(tmp_path, monkeypatch):
+    monkeypatch.setattr(mm_mod.fl, 'TICK_WORK', 8)
+    FakeReactor.pauses = 0
+    mm, pm, _ = _run_source(tmp_path, 'footprint', _arch_gcode(tmp_path),
+                            [ARCH_POLY])
+    assert FakeReactor.pauses >= 1
+    assert len(pm.probe_helper.points or []) == 8      # result unchanged
+
+
+def test_derived_pause_abort_falls_back_to_polygon(tmp_path, monkeypatch):
+    monkeypatch.setattr(mm_mod.fl, 'TICK_WORK', 8)
+    class _Cancel(Exception):
+        pass
+    def boom(self):
+        def tick():
+            raise _Cancel()
+        return tick
+    monkeypatch.setattr(mm_mod.MaskMesh, '_yield_tick', boom)
+    mm, pm, msgs = _run_source(tmp_path, 'footprint', _arch_gcode(tmp_path),
+                               [ARCH_POLY])
+    assert mm.get_status(0)['source'] == 'polygon'
+    assert any('polygon source used' in m for m in msgs)
+    assert len(pm.probe_helper.points or []) == 16     # polygon superset

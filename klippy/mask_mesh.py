@@ -352,6 +352,17 @@ class MaskMesh:
         # silently drops them and misattributes the reason)
         return polys or None
 
+    def _yield_tick(self):
+        # Chunked derivation (rig 2026-12-07: even ~475 ms bucketed
+        # stalled the MCU 'Timer too close' mid-print): yields to the
+        # reactor between work chunks so the live print's move timers
+        # keep running. A raise here (e.g. pause during cancel)
+        # aborts the derivation into the polygon-source fallback.
+        reactor = self.printer.get_reactor()
+        def tick():
+            reactor.pause(reactor.NOW)
+        return tick
+
     def _layer1_segments(self):
         """Layer-1 contact segments from the file under print
         (virtual_sdcard's status file_path). The calibrate runs from the
@@ -376,11 +387,14 @@ class MaskMesh:
         if not path:
             return None, "no print file loaded"
         try:
-            return fl.parse_first_layer(str(path)), None
+            return fl.parse_first_layer(str(path),
+                                        tick=self._yield_tick()), None
         except fl.FirstLayerError as exc:
             return None, str(exc)
         except OSError as exc:
             return None, "cannot read %s (%s)" % (path, exc.strerror or exc)
+        except Exception as exc:      # e.g. reactor pause during cancel
+            return None, "parse aborted (%s)" % exc
 
     def _apply_mask(self, pm):
         # live state takes precedence; MASKMESH_SET polygons are
@@ -479,8 +493,16 @@ class MaskMesh:
                 # polygon-path-only: its job (objects between lattice
                 # points) is defined on polygons, and the instrument
                 # never forced derived sets (parity, not omission).
-                fp_mem, hy_mem, dinfo = fl.derived_masks(
-                    xs, ys, segs, polys, margin)
+                try:
+                    fp_mem, hy_mem, dinfo = fl.derived_masks(
+                        xs, ys, segs, polys, margin, tick=self._yield_tick())
+                except Exception as exc:   # incl. pause-during-cancel
+                    self._respond("object_source '%s': derived masks"
+                                  " failed (%s) - polygon source used"
+                                  % (source, exc))
+                    source_note = "fallback: derived masks failed: %s" % exc
+                    source = 'polygon'
+                    continue
                 membership = {"footprint": fp_mem, "hybrid": hy_mem,
                               "island-bbox": dinfo["bbox_mem"]}[source]
                 islands_n = dinfo["islands"]

@@ -39,6 +39,7 @@ import math
 LAYER_MARKERS = (";LAYER_CHANGE", ";LAYER:")   # Orca/Prusa, Cura families
 FIRST_LAYER_END_EPS = 1e-9
 ARC_STEP = math.radians(15.0)   # <=15 deg chords: circle-bound safe
+TICK_WORK = 4000                # lines/segs between tick() callbacks
 
 
 class FirstLayerError(Exception):
@@ -64,8 +65,11 @@ def _fields(tokens):
     return out
 
 
-def parse_first_layer(path):
+def parse_first_layer(path, tick=None):
     """Extruding XY segments of layer 1 as (x0, y0, x1, y1) tuples.
+
+    tick: optional zero-arg callback every TICK_WORK lines (motion-safety
+    chunking — the klippy caller yields to the reactor between chunks).
 
     Raises FirstLayerError on unreadable files, files with no layer
     marker at all, and arcs whose geometry is ambiguous (R-without-IJ,
@@ -84,9 +88,13 @@ def parse_first_layer(path):
     marker_seen = False
     started = False          # layer-1 extrusion has begun
     define_seen = False      # first EXCLUDE_OBJECT_DEFINE gates purge
+    n_lines = 0
     try:
         with f:
             for line in f:
+                n_lines += 1
+                if tick is not None and n_lines % TICK_WORK == 0:
+                    tick()
                 s = line.strip()
                 if not s:
                     continue
@@ -242,7 +250,7 @@ def _arc_segments(cmd, x, y, nx, ny, fl):
             for k in range(n)]
 
 
-def rasterize(segments, grid_xs, grid_ys):
+def rasterize(segments, grid_xs, grid_ys, tick=None):
     """Lattice cells whose Voronoi territory a segment touches, as a set
     of (row, col).
 
@@ -265,7 +273,9 @@ def rasterize(segments, grid_xs, grid_ys):
     xbounds = [bounds(xs, i) for i in range(len(xs))]
     ybounds = [bounds(ys, i) for i in range(len(ys))]
     cells = set()
-    for x0, y0, x1, y1 in segments:
+    for k, (x0, y0, x1, y1) in enumerate(segments):
+        if tick is not None and k % TICK_WORK == 0:
+            tick()
         bx0, bx1 = min(x0, x1), max(x0, x1)
         by0, by1 = min(y0, y1), max(y0, y1)
         c0 = max(_nearest(xs, bx0) - 1, 0)
@@ -356,7 +366,7 @@ def island_bboxes(island_list, grid_xs, grid_ys):
     return boxes
 
 
-def derived_masks(gx, gy, segs, polys, margin):
+def derived_masks(gx, gy, segs, polys, margin, tick=None):
     """The shipped four-mode derivation (shared by the corpus
     instrument and the klippy extra — one truth table, no dual path).
 
@@ -374,7 +384,7 @@ def derived_masks(gx, gy, segs, polys, margin):
     projection coverage — the containment-guard evidence per Q1), and
     cond_* (min kept over traversed rows/cols: the fill-conditioning
     number for the ship gate)."""
-    cells = rasterize(segs, gx, gy)
+    cells = rasterize(segs, gx, gy, tick=tick)
     isl = islands(cells)
     boxes = island_bboxes(isl, gx, gy)
     n_out = 0
@@ -383,7 +393,8 @@ def derived_masks(gx, gy, segs, polys, margin):
         if (not any(mg.point_in_polygon(x, y, p) for p in polys)
                 and mg.dist_to_polygons(x, y, polys) > margin):
             n_out += 1
-    buckets = (_seg_buckets(segs, gx, gy, margin) if margin > 0.0 else {})
+    buckets = (_seg_buckets(segs, gx, gy, margin, tick=tick)
+               if margin > 0.0 else {})
     footprint_mem = [[((r, c) in cells or margin > 0.0
                        and any(mg._seg_dist(x, y, s[0], s[1], s[2], s[3])
                                <= margin
@@ -404,7 +415,7 @@ def derived_masks(gx, gy, segs, polys, margin):
     return footprint_mem, hybrid_mem, info
 
 
-def _seg_buckets(segs, gx, gy, margin):
+def _seg_buckets(segs, gx, gy, margin, tick=None):
     """(row, col) -> candidate segments whose margin-expanded bbox
     covers that lattice point. A segment no farther than `margin` from
     a point must overlap its bbox by `margin` on BOTH axes, so the
@@ -416,7 +427,9 @@ def _seg_buckets(segs, gx, gy, margin):
     if len(gy) < 2 or gy[1] < gy[0]:
         gy = sorted(gy)
     buckets = {}
-    for seg in segs:
+    for k, seg in enumerate(segs):
+        if tick is not None and k % TICK_WORK == 0:
+            tick()
         bx0 = min(seg[0], seg[2]) - margin
         bx1 = max(seg[0], seg[2]) + margin
         by0 = min(seg[1], seg[3]) - margin
