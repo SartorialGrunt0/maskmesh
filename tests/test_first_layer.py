@@ -360,3 +360,81 @@ def test_start_gcode_arc_does_not_abort_parse(tmp_path):
              ";LAYER_CHANGE"]
     assert parse_first_layer(write_gcode(tmp_path, lines)) == \
         [(60.0, 60.0, 70.0, 60.0)]
+
+
+# --- bucketed derivation (perf fix for the rig-found stall) -----------
+import first_layer as fl
+import mask_geometry as mg
+
+# Ground truth: the ORIGINAL brute-force fp_mem, verbatim from the shipped
+# expression (2026-12-05). Bucketing may only ever REMOVE candidates that
+# provably cannot be within margin, so every battery case below must agree
+# with this reference bit-for-bit.
+def _bruteforce_fp(gx, gy, segs, margin):
+    cells = rasterize(segs, gx, gy)
+    return [[((r, c) in cells or margin > 0.0
+               and any(mg._seg_dist(x, y, s[0], s[1], s[2], s[3]) <= margin
+                       for s in segs))
+              for c, x in enumerate(gx)] for r, y in enumerate(gy)]
+
+
+def _battery_cases():
+    import random
+    rng = random.Random(7)
+    gx = [30.0 + 50.0 * i for i in range(6)]
+    gy = [25.0 + 45.0 * i for i in range(6)]
+    cases = []
+    # uniform chords, mixed short and long
+    segs = []
+    for _ in range(400):
+        x0 = rng.uniform(0.0, 300.0); y0 = rng.uniform(0.0, 280.0)
+        dx = rng.uniform(-60.0, 60.0); dy = rng.uniform(-60.0, 60.0)
+        segs.append((x0, y0, x0 + dx, y0 + dy))
+    cases.append(("random-mixed", gx, gy, segs))
+    # degenerate zero-length + fully-outside segments
+    cases.append(("degenerate", gx, gy,
+                  [(100.0, 100.0, 100.0, 100.0), (500.0, 500.0, 520.0, 520.0),
+                   (-40.0, 10.0, -30.0, 10.0)]))
+    # one monster segment spanning the whole lattice (hits every bucket)
+    cases.append(("spanning", gx, gy, [(-50.0, -50.0, 400.0, 400.0)]))
+    # segments parked exactly ON margin rings of lattice points
+    gx2, gy2 = [0.0, 100.0], [0.0, 100.0]
+    cases.append(("on-ring", gx2, gy2,
+                  [(125.0, 100.0, 125.0, 100.0), (100.0, -25.0, 100.0, -25.0)]))
+    return cases
+
+
+@pytest.mark.parametrize("name,gx,gy,segs", _battery_cases())
+@pytest.mark.parametrize("margin", [0.0, 3.0, 12.5, 25.0, 500.0])
+def test_derived_masks_bucketed_equals_bruteforce(name, gx, gy, segs, margin):
+    polys = [[(20.0, 20.0), (280.0, 20.0), (280.0, 260.0), (20.0, 260.0)]]
+    fp, hy, info = fl.derived_masks(gx, gy, segs, polys, margin)
+    fp_ref = _bruteforce_fp(gx, gy, segs, margin)
+    poly_mem = mg.build_membership(gx, gy, polys, margin)
+    assert fp == fp_ref
+    assert hy == [[fp[r][c] and poly_mem[r][c] for c in range(len(gx))]
+                  for r in range(len(gy))]
+    assert info["cells"] == len(rasterize(segs, gx, gy))
+
+
+def test_dilation_candidate_budget(monkeypatch):
+    """Brim-scale cost regression (rig 2026-12-06: 43k-line brim layer
+    stalled the MCU 0.7s inside start_probe -> Timer too close). The
+    margin dilation must scan bucket candidates, never cells x segs:
+    total _seg_dist calls bounded at 4x the segment count. The fixture is
+    brim-shaped on purpose: 15 dense sweep rows across the top of the bed,
+    so the bottom rows of cells miss the raster AND the margin ring — the
+    exact configuration where the brute force scans every segment per
+    missed cell (and where bucketing buys everything)."""
+    rng_segs = [(20.0 + (k * 97 + ri * 13) % 260, 20.0 + 8.0 * ri,
+                 23.0 + (k * 97 + ri * 13) % 260, 20.0 + 8.0 * ri)
+                for ri in range(15) for k in range(2667)]
+    gx = [50.0 * i for i in range(1, 7)]
+    gy = [50.0 * i for i in range(1, 7)]
+    polys = [[(0.0, 0.0), (350.0, 0.0), (350.0, 350.0), (0.0, 0.0)]]
+    calls = []
+    real = mg._seg_dist
+    monkeypatch.setattr(mg, "_seg_dist",
+                        lambda *a: (calls.append(a), real(*a))[1])
+    fl.derived_masks(gx, gy, rng_segs, polys, 25.0)
+    assert len(calls) < 4 * len(rng_segs)

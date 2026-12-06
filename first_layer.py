@@ -33,6 +33,7 @@
 # bed). Points outside the lattice CLAMP onto the edge — a contact patch
 # beyond the mesh range must never be silently dropped.
 
+import bisect
 import math
 
 LAYER_MARKERS = (";LAYER_CHANGE", ";LAYER:")   # Orca/Prusa, Cura families
@@ -261,6 +262,8 @@ def rasterize(segments, grid_xs, grid_ys):
               else (coords[i] + coords[i + 1]) / 2.0)
         return lo, hi
 
+    xbounds = [bounds(xs, i) for i in range(len(xs))]
+    ybounds = [bounds(ys, i) for i in range(len(ys))]
     cells = set()
     for x0, y0, x1, y1 in segments:
         bx0, bx1 = min(x0, x1), max(x0, x1)
@@ -270,9 +273,9 @@ def rasterize(segments, grid_xs, grid_ys):
         r0 = max(_nearest(ys, by0) - 1, 0)
         r1 = min(_nearest(ys, by1) + 1, len(ys) - 1)
         for r in range(r0, r1 + 1):
-            ry0, ry1 = bounds(ys, r)
+            ry0, ry1 = ybounds[r]
             for c in range(c0, c1 + 1):
-                rx0, rx1 = bounds(xs, c)
+                rx0, rx1 = xbounds[c]
                 if _seg_hits_rect(x0, y0, x1, y1, rx0, ry0, rx1, ry1):
                     cells.add((r, c))
     return cells
@@ -380,9 +383,11 @@ def derived_masks(gx, gy, segs, polys, margin):
         if (not any(mg.point_in_polygon(x, y, p) for p in polys)
                 and mg.dist_to_polygons(x, y, polys) > margin):
             n_out += 1
+    buckets = (_seg_buckets(segs, gx, gy, margin) if margin > 0.0 else {})
     footprint_mem = [[((r, c) in cells or margin > 0.0
                        and any(mg._seg_dist(x, y, s[0], s[1], s[2], s[3])
-                               <= margin for s in segs))
+                               <= margin
+                               for s in buckets.get((r, c), ())))
                       for c, x in enumerate(gx)] for r, y in enumerate(gy)]
     poly_mem = mg.build_membership(gx, gy, polys, margin)
     hybrid_mem = [[footprint_mem[r][c] and poly_mem[r][c]
@@ -397,6 +402,36 @@ def derived_masks(gx, gy, segs, polys, margin):
             "cond_hybrid": _conditioning(hybrid_mem),
             "cond_bbox": _conditioning(bbox_mem)}
     return footprint_mem, hybrid_mem, info
+
+
+def _seg_buckets(segs, gx, gy, margin):
+    """(row, col) -> candidate segments whose margin-expanded bbox
+    covers that lattice point. A segment no farther than `margin` from
+    a point must overlap its bbox by `margin` on BOTH axes, so the
+    bucket is a superset of the distance predicate: identical masks,
+    cost O(segs * buckets-per-seg) instead of O(cells * segs). The
+    dilation still runs the exact _seg_dist on each candidate."""
+    if len(gx) < 2 or gx[1] < gx[0]:
+        gx = sorted(gx)
+    if len(gy) < 2 or gy[1] < gy[0]:
+        gy = sorted(gy)
+    buckets = {}
+    for seg in segs:
+        bx0 = min(seg[0], seg[2]) - margin
+        bx1 = max(seg[0], seg[2]) + margin
+        by0 = min(seg[1], seg[3]) - margin
+        by1 = max(seg[1], seg[3]) + margin
+        c0 = bisect.bisect_left(gx, bx0)
+        c1 = bisect.bisect_right(gx, bx1)
+        r0 = bisect.bisect_left(gy, by0)
+        r1 = bisect.bisect_right(gy, by1)
+        for r in range(r0, r1):
+            row = buckets.setdefault(r, {})
+            for c in range(c0, c1):
+                row.setdefault(c, []).append(seg)
+    flat = {(r, c): lst for r, row in buckets.items()
+            for c, lst in row.items()}
+    return flat
 
 
 def _conditioning(mem):
