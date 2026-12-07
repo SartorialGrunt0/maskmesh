@@ -85,6 +85,58 @@ below the header, install warns and leaves the file alone.
   taken; use `--force-config` to replace it). Unedited files are overwritten on
   upgrade.
 
+## Updating via Moonraker's update manager
+
+Upgrading is `git pull` + a re-run of `install.sh`. To have Mainsail/Fluidd's
+update manager track the clone for the `git pull` half, add this section to
+`moonraker.conf` and restart Moonraker:
+
+```ini
+[update_manager maskmesh]
+type: git_repo
+path: ~/maskmesh
+origin: https://github.com/SartorialGrunt0/maskmesh.git
+primary_branch: main
+is_system_service: False
+```
+
+Field notes:
+
+* `path` is the clone. A leading `~` expands to the home of the user Moonraker
+  itself runs as, so on a multi-user (kiauh) layout give the absolute path
+  where you cloned — and note the update manager can only pull a repo that
+  user can write.
+* `primary_branch: main` must be stated; Moonraker's default is `master`.
+* `is_system_service: False` marks a plain repo (no systemd service of its
+  own). `managed_services: klipper` is deliberately **not** set: Moonraker's
+  git update is `git pull` and nothing else — it never executes an install
+  script — so a Klipper restart at that moment would restart files that
+  haven't changed yet. The restart belongs after the deploy below.
+
+That is the honest shape of a Moonraker-managed MaskMesh update: the update
+button does step 1 (the pull), never step 2 (the deploy). After updating in
+the UI, finish it:
+
+```bash
+cd ~/maskmesh
+sudo -u klipper ./install.sh
+```
+
+then restart Klipper. The edited `maskmesh/mask_mesh_settings.cfg` survives
+the re-run (it is backed up, not replaced), same as any upgrade.
+
+Two known cosmetic effects, neither a fault:
+
+* After the first copy-install, Moonraker's **Klipper** entry may report
+  `Repo has untracked source files: ['klippy/extras/mask_mesh.py', ...]` on
+  the update page. Moonraker flags every untracked `.py` inside any tracked
+  repo, and `install.sh` copies two of them into the Klipper checkout — this
+  is expected noise from any copy-based plugin install, not corruption.
+* If you uninstall but leave the `[update_manager maskmesh]` section (or the
+  clone directory) behind, the update manager keeps tracking what the section
+  points at. Removing MaskMesh from Moonraker is: delete the section, restart
+  Moonraker, remove the clone.
+
 ## It aborts before writing anything when
 
 * another `BED_MESH_CALIBRATE` renamer is active in the resolved include tree;

@@ -58,13 +58,34 @@ Then add this line to `printer.cfg`:
 
 Restart Klipper after adding it.
 
+### Updating
+
+```bash
+cd maskmesh
+git pull
+sudo -u klipper ./install.sh      # recopies the updated files; then restart Klipper
+```
+
+To let Mainsail/Fluidd's update manager track the clone instead of that `git pull`, add this to `moonraker.conf` and restart Moonraker:
+
+```ini
+[update_manager maskmesh]
+type: git_repo
+path: ~/maskmesh
+origin: https://github.com/SartorialGrunt0/maskmesh.git
+primary_branch: main
+is_system_service: False
+```
+
+Moonraker's update manager only runs `git pull` — it never executes the installer — so the update button refreshes the clone, and you still re-run `install.sh` to deploy it into Klipper. Full behavior: [docs/installation.md](docs/installation.md#updating-via-moonrakers-update-manager).
+
 ### Uninstalling
 
 ```bash
 sudo -u klipper ./install.sh uninstall
 ```
 
-Remove `[include maskmesh/mask_mesh_settings.cfg]` after uninstalling.
+Remove `[include maskmesh/mask_mesh_settings.cfg]` after uninstalling, plus the `[update_manager maskmesh]` section from `moonraker.conf` if you added one.
 
 ## How to use `mask_mesh_settings.cfg`
 
