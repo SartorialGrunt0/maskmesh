@@ -66,6 +66,7 @@ unusual, pass the flags — the installer aborts with a clear message when
 | `<klipper>/klippy/extras/mask_geometry.py` | the pure-geometry module it imports |
 | `<klipper>/klippy/extras/first_layer.py` | the layer-1 parser the derived object sources use |
 | `<config>/maskmesh/mask_mesh_settings.cfg` | `[mask_mesh]` settings + `BED_MESH_CALIBRATE` wrapper macro |
+| `<config>/maskmesh-update.cfg` | Moonraker update-manager registration, when `moonraker.conf` exists (plus exactly one include line in `moonraker.conf`) |
 
 The three extras are **symlinks into your clone** (what makes update-manager
 pulls a complete deploy — see Updating below); the settings file is a copy,
@@ -97,8 +98,13 @@ The extras are symlinks into the clone, and that is what makes Moonraker's
 update manager a complete deploy path here: it pulls the clone and restarts
 Klipper, and the restart loads the code the pull just wrote. No installer
 step is involved — Moonraker never executes install scripts from update
-repos, which is exactly why the install uses symlinks. Add this section to
-`moonraker.conf` and restart Moonraker:
+repos, which is exactly why the install uses symlinks. `install.sh`
+registers this automatically when `moonraker.conf` exists: it writes
+`maskmesh-update.cfg` (its `path:`/`origin:` point at the actual checkout
+and its real git remote, so a fork registers the fork) and adds exactly one
+`[include maskmesh-update.cfg]` line to `moonraker.conf` — the file it
+otherwise never touches, and an inline `[update_manager maskmesh]` you wrote
+yourself is left alone. The registered section is this one:
 
 ```ini
 [update_manager maskmesh]
@@ -144,9 +150,11 @@ Two known side effects, neither a fault:
   startup (missing module). Re-point from the new location:
   `sudo -u klipper ./install.sh`.
 
-Removing MaskMesh from Moonraker: delete the `[update_manager maskmesh]`
-section, restart Moonraker, and remove the clone (a live section pointed at
-a deleted repo keeps a flagged update entry).
+Removing MaskMesh from Moonraker: `install.sh uninstall` deletes
+`maskmesh-update.cfg` and its include line (your `moonraker.conf` ends up
+byte-identical to before the install); a manually added section and the
+clone are yours to remove. Restart Moonraker afterward — a live section
+pointed at a deleted repo keeps a flagged update entry.
 
 ## It aborts before writing anything when
 

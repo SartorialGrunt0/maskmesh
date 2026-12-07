@@ -259,6 +259,35 @@ ck "S18 re-install idempotent (still a link)" "[[ $rc -eq 0 ]] && [[ -L '$R/s18/
 "$REPO/install.sh" uninstall --klipper-dir "$R/s18/klipper" --config-dir "$R/s18/printer_data/config" >"$R/s18-un.log" 2>&1; rc=$?
 ck "S18 uninstall removes the links" "[[ $rc -eq 0 ]] && [[ ! -e '$R/s18/klipper/klippy/extras/mask_mesh.py' && ! -e '$R/s18/klipper/klippy/extras/mask_geometry.py' && ! -e '$R/s18/klipper/klippy/extras/first_layer.py' ]]"
 
+# ---- S19: with moonraker.conf present, install registers the update
+# manager the KWC way — our own maskmesh-update.cfg plus exactly ONE
+# include line (moonraker.conf otherwise read-only input); re-run is
+# idempotent; uninstall leaves moonraker.conf byte-identical to before;
+# and a section the user manages inline is left alone, not duplicated.
+mkroot s19
+printf '[printer]\n[bed_mesh]\n[exclude_object]\n' > "$R/s19/printer_data/config/printer.cfg"
+printf '[server]\n[update_manager]\nchannel: dev\n' > "$R/s19/printer_data/config/moonraker.conf"
+md5m=$(md5sum "$R/s19/printer_data/config/moonraker.conf" | cut -d' ' -f1)
+"$REPO/install.sh" --klipper-dir "$R/s19/klipper" --config-dir "$R/s19/printer_data/config" >"$R/s19.log" 2>&1; rc=$?
+ck "S19 install ok" "[[ $rc -eq 0 ]]"
+ck "S19 registration file written" "[[ -f '$R/s19/printer_data/config/maskmesh-update.cfg' ]] && grep -q '^\[update_manager maskmesh\]' '$R/s19/printer_data/config/maskmesh-update.cfg'"
+ck "S19 section points at this checkout" "grep -qF 'path: $REPO' '$R/s19/printer_data/config/maskmesh-update.cfg' && grep -q 'origin: http' '$R/s19/printer_data/config/maskmesh-update.cfg' && grep -q 'managed_services: klipper' '$R/s19/printer_data/config/maskmesh-update.cfg' && grep -q '^primary_branch: ' '$R/s19/printer_data/config/maskmesh-update.cfg'"
+ck "S19 exactly one include line" "[[ \$(grep -c 'maskmesh-update.cfg' '$R/s19/printer_data/config/moonraker.conf') == 1 ]]"
+"$REPO/install.sh" --klipper-dir "$R/s19/klipper" --config-dir "$R/s19/printer_data/config" >>"$R/s19.log" 2>&1; rc=$?
+ck "S19 re-run idempotent (still one line, rc 0)" "[[ $rc -eq 0 ]] && [[ \$(grep -c 'maskmesh-update.cfg' '$R/s19/printer_data/config/moonraker.conf') == 1 ]]"
+"$REPO/install.sh" uninstall --klipper-dir "$R/s19/klipper" --config-dir "$R/s19/printer_data/config" >"$R/s19-un.log" 2>&1; rc=$?
+ck "S19 uninstall ok" "[[ $rc -eq 0 ]]"
+ck "S19 registration file removed" "[[ ! -e '$R/s19/printer_data/config/maskmesh-update.cfg' ]]"
+ck "S19 moonraker.conf byte-identical after uninstall" "[[ '$md5m' == \$(md5sum '$R/s19/printer_data/config/moonraker.conf' | cut -d' ' -f1) ]]"
+mkroot s19b
+printf '[printer]\n[bed_mesh]\n[exclude_object]\n' > "$R/s19b/printer_data/config/printer.cfg"
+printf '[server]\n[update_manager maskmesh]\ntype: git_repo\npath: /home/x/maskmesh\norigin: https://example.invalid/maskmesh.git\n' > "$R/s19b/printer_data/config/moonraker.conf"
+md5mb=$(md5sum "$R/s19b/printer_data/config/moonraker.conf" | cut -d' ' -f1)
+"$REPO/install.sh" --klipper-dir "$R/s19b/klipper" --config-dir "$R/s19b/printer_data/config" >"$R/s19b.log" 2>&1; rc=$?
+ck "S19b self-managed install ok, left alone" "[[ $rc -eq 0 ]] && grep -q 'leaving your registration alone' '$R/s19b.log'"
+ck "S19b no duplicate file or include line" "[[ ! -e '$R/s19b/printer_data/config/maskmesh-update.cfg' ]] && ! grep -q 'maskmesh-update.cfg' '$R/s19b/printer_data/config/moonraker.conf'"
+ck "S19b moonraker.conf untouched" "[[ '$md5mb' == \$(md5sum '$R/s19b/printer_data/config/moonraker.conf' | cut -d' ' -f1) ]]"
+
 echo "-----"
 echo "PASS=$PASS FAIL=$FAIL"
 # Fail-closed: CI must go RED when any scenario fails (an echo-only tail

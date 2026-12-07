@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# MaskMesh installer — copies the extra and settings into a Klipper
-# install. It NEVER edits printer.cfg: add the include line yourself.
+# MaskMesh installer — symlinks the extras and copies the settings into
+# a Klipper install. It NEVER edits printer.cfg: add the include line yourself.
 #
 #   ./install.sh [uninstall] [--klipper-dir DIR] [--config-dir DIR]
 #                [--force-config]
@@ -34,6 +34,11 @@ SAVE_RE='^#\*# *<*-* *SAVE_CONFIG'
 # a line that pulls our settings file into the load tree; any prefix or
 # trailing attrs are allowed, so relative, absolute and ./ forms all hit
 INCLUDE_RE='^[[:space:]]*\[include[[:space:]]+[^]]*maskmesh/mask_mesh_settings\.cfg[^]]*\]'
+# Moonraker update-manager registration: the section lives in a file WE
+# own; moonraker.conf gets exactly this one include line and nothing else
+MOONRAKER_CONF="$CONFIG_DIR/moonraker.conf"
+UM_FILE="$CONFIG_DIR/maskmesh-update.cfg"
+UM_INC='[include maskmesh-update.cfg]'
 
 die() { echo "maskmesh install: $*" >&2; exit 1; }
 
@@ -221,6 +226,26 @@ if [[ "$ACTION" == uninstall ]]; then
        && grep -qE "$INCLUDE_RE" "$PRINTER_CFG" 2>/dev/null; then
         echo "note: [include maskmesh/mask_mesh_settings.cfg] is in printer.cfg but the file is gone — klipper refuses to start; remove or comment that line"
     fi
+    # Moonraker update manager: remove OUR file and OUR line; everything
+    # else in moonraker.conf is not ours to touch.
+    if [[ -f "$UM_FILE" ]]; then
+        rm -f "$UM_FILE"
+        echo "removed $UM_FILE"
+        um_dirty=1
+    fi
+    if [[ -f "$MOONRAKER_CONF" ]] && grep -qF "$UM_INC" "$MOONRAKER_CONF" 2>/dev/null; then
+        if grep -vF "$UM_INC" "$MOONRAKER_CONF" > "$UM_FILE.tmp-$$" 2>/dev/null \
+           && mv "$UM_FILE.tmp-$$" "$MOONRAKER_CONF" 2>/dev/null; then
+            echo "removed the '$UM_INC' line from moonraker.conf"
+            um_dirty=1
+        else
+            rm -f "$UM_FILE.tmp-$$" 2>/dev/null || true
+            echo "WARNING: remove '$UM_INC' from $MOONRAKER_CONF manually" >&2
+        fi
+    fi
+    if [[ "${um_dirty:-0}" -eq 1 ]]; then
+        echo "note: restart moonraker so the update manager drops the entry"
+    fi
     echo "uninstalled: installed files removed; printer.cfg was never edited by this script"
     exit 0
 fi
@@ -303,6 +328,64 @@ echo "  $B/first_layer.py"
 echo "  $CFG/mask_mesh_settings.cfg"
 echo "note: the extras are symlinks into $REPO — keep the clone; re-run this" \
      "script there if you move it"
+
+# Moonraker update-manager registration (the KWC pattern): the section is
+# a FILE WE OWN; moonraker.conf is otherwise read-only input and receives
+# exactly one include line. No elevation anywhere — a moonraker.conf we
+# cannot write gets the exact line printed, not a privilege grab.
+# path/origin track THIS checkout and its real git origin, so a fork
+# install registers its fork.
+if [[ -e "$MOONRAKER_CONF" ]]; then
+    if grep -qE '^[[:space:]]*\[update_manager[[:space:]]+maskmesh\]' "$MOONRAKER_CONF" 2>/dev/null; then
+        echo "note: [update_manager maskmesh] already in moonraker.conf —" \
+             "leaving your registration alone"
+    else
+        um_origin="https://github.com/SartorialGrunt0/maskmesh.git"
+        um_branch="main"
+        if git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1; then
+            _u="$(git -C "$REPO" config --get remote.origin.url 2>/dev/null || true)"
+            [[ -n "$_u" ]] && um_origin="$_u"
+            _b="$(git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null || true)"
+            [[ -n "$_b" ]] && um_branch="${_b#refs/remotes/origin/}"
+        fi
+        um_content="[update_manager maskmesh]
+type: git_repo
+path: $REPO
+origin: $um_origin
+primary_branch: $um_branch
+managed_services: klipper"
+        um_changed=0
+        if [[ ! -f "$UM_FILE" ]] || ! cmp -s <(printf '%s\n' "$um_content") "$UM_FILE"; then
+            if printf '%s\n' "$um_content" > "$UM_FILE" 2>/dev/null; then
+                um_changed=1
+            else
+                echo "WARNING: cannot write $UM_FILE — add this section to your moonraker.conf:" >&2
+                printf '%s\n' "$um_content" | sed 's/^/  | /' >&2
+            fi
+        fi
+        if [[ -f "$UM_FILE" ]] && ! grep -qF "$UM_INC" "$MOONRAKER_CONF" 2>/dev/null; then
+            # never append onto a newline-less last line — that merges the
+            # directive into it and corrupts a file we do not own
+            [[ -n "$(tail -c1 "$MOONRAKER_CONF" 2>/dev/null)" ]] \
+                && echo >> "$MOONRAKER_CONF" 2>/dev/null || true
+            if echo "$UM_INC" >> "$MOONRAKER_CONF" 2>/dev/null; then
+                um_changed=1
+            else
+                echo "WARNING: cannot append to moonraker.conf — add this line manually:" >&2
+                echo "  $UM_INC" >&2
+            fi
+        fi
+        if [[ -f "$UM_FILE" ]]; then
+            echo "  $UM_FILE"
+            if [[ "$um_changed" -eq 1 ]]; then
+                echo "note: restart moonraker to register the update manager"
+            fi
+        fi
+    fi
+else
+    echo "note: no moonraker.conf in $CONFIG_DIR — not registering with the" \
+         "Moonraker update manager (manual section: docs/installation.md)"
+fi
 
 if include_present; then
     echo "  include: already present in your config tree"

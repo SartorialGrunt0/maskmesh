@@ -49,6 +49,7 @@ sudo -u klipper ./install.sh      # install or upgrade
 
 - If you are not using the Klipper default file paths, pass `--klipper-dir DIR --config-dir DIR` when calling `install.sh`.
 - To replace an edited `mask_mesh_settings.cfg` with the shipped copy on install, pass `--force-config`.
+- If `moonraker.conf` is found, install also registers MaskMesh with Moonraker's update manager — a `maskmesh-update.cfg` file plus one include line, both removed again by uninstall.
 
 Then add this line to `printer.cfg`:
 
@@ -64,7 +65,7 @@ Restart Klipper after adding it.
 cd maskmesh && git pull   # then restart Klipper (FIRMWARE_RESTART)
 ```
 
-To make an update a button instead of that `git pull`, add this to `moonraker.conf` and restart Moonraker:
+Installing with `moonraker.conf` present registers this automatically (the section lands in `maskmesh-update.cfg`, one include line joins `moonraker.conf`); it is equivalent to adding it yourself and restarting Moonraker:
 
 ```ini
 [update_manager maskmesh]
@@ -83,7 +84,7 @@ The extras are symlinked into Klipper from the clone, so the update manager's pu
 sudo -u klipper ./install.sh uninstall
 ```
 
-Remove `[include maskmesh/mask_mesh_settings.cfg]` after uninstalling, plus the `[update_manager maskmesh]` section from `moonraker.conf` if you added one.
+Remove `[include maskmesh/mask_mesh_settings.cfg]` after uninstalling. A Moonraker registration added at install is removed by uninstall itself; if you added the `[update_manager maskmesh]` section manually, delete it yourself.
 
 ## How to use `mask_mesh_settings.cfg`
 
