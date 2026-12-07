@@ -77,7 +77,7 @@ primary_branch: main
 is_system_service: False
 ```
 
-Moonraker's update manager only runs `git pull` — it never executes the installer — so the update button refreshes the clone, and you still re-run `install.sh` to deploy it into Klipper. Full behavior: [docs/installation.md](docs/installation.md#updating-via-moonrakers-update-manager).
+Moonraker's update manager never executes an installer script, so the update button refreshes the clone and you still re-run `install.sh` to deploy it into Klipper. Full behavior: [docs/installation.md](docs/installation.md#updating-via-moonrakers-update-manager).
 
 ### Uninstalling
 

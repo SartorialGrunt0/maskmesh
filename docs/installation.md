@@ -108,10 +108,14 @@ Field notes:
   user can write.
 * `primary_branch: main` must be stated; Moonraker's default is `master`.
 * `is_system_service: False` marks a plain repo (no systemd service of its
-  own). `managed_services: klipper` is deliberately **not** set: Moonraker's
-  git update is `git pull` and nothing else — it never executes an install
-  script — so a Klipper restart at that moment would restart files that
-  haven't changed yet. The restart belongs after the deploy below.
+  own). `managed_services: klipper` is deliberately **not** set. Moonraker's
+  git update is a pull plus dependency sync — pip into a declared venv, apt
+  packages from a declared json, `npm ci` when enabled — plus a restart of
+  declared services; those are app-shaped hooks, and they are why a service
+  app can come out of an update fully reinstalled. It never executes an
+  install script from the repo, which is the only thing that could deploy
+  MaskMesh, so a Klipper restart at that moment would restart files that
+  have not changed. The restart belongs after the deploy below.
 
 That is the honest shape of a Moonraker-managed MaskMesh update: the update
 button does step 1 (the pull), never step 2 (the deploy). After updating in
