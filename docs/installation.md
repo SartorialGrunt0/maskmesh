@@ -64,7 +64,12 @@ unusual, pass the flags — the installer aborts with a clear message when
 |---|---|
 | `<klipper>/klippy/extras/mask_mesh.py` | the `[mask_mesh]` extra |
 | `<klipper>/klippy/extras/mask_geometry.py` | the pure-geometry module it imports |
+| `<klipper>/klippy/extras/first_layer.py` | the layer-1 parser the derived object sources use |
 | `<config>/maskmesh/mask_mesh_settings.cfg` | `[mask_mesh]` settings + `BED_MESH_CALIBRATE` wrapper macro |
+
+The three extras are **symlinks into your clone** (what makes update-manager
+pulls a complete deploy — see Updating below); the settings file is a copy,
+and it stays yours.
 
 `printer.cfg` is **never edited**. After installing, add the include
 yourself:
@@ -80,15 +85,19 @@ modification after the block and **silently discard every saved value**
 (probe `z_offset`, profiles, PID tuning). When the include is present but
 below the header, install warns and leaves the file alone.
 
-* Re-running upgrades files in place and keeps exactly one copy of each.
+* Re-running upgrades in place (symlinks re-point, the settings file is
+  recopied or kept) and keeps exactly one of each.
 * A `maskmesh/mask_mesh_settings.cfg` you have edited is **kept** (a backup is
   taken; use `--force-config` to replace it). Unedited files are overwritten on
   upgrade.
 
 ## Updating via Moonraker's update manager
 
-Upgrading is `git pull` + a re-run of `install.sh`. To have Mainsail/Fluidd's
-update manager track the clone for the `git pull` half, add this section to
+The extras are symlinks into the clone, and that is what makes Moonraker's
+update manager a complete deploy path here: it pulls the clone and restarts
+Klipper, and the restart loads the code the pull just wrote. No installer
+step is involved — Moonraker never executes install scripts from update
+repos, which is exactly why the install uses symlinks. Add this section to
 `moonraker.conf` and restart Moonraker:
 
 ```ini
@@ -97,49 +106,47 @@ type: git_repo
 path: ~/maskmesh
 origin: https://github.com/SartorialGrunt0/maskmesh.git
 primary_branch: main
-is_system_service: False
+managed_services: klipper
 ```
 
 Field notes:
 
 * `path` is the clone. A leading `~` expands to the home of the user Moonraker
   itself runs as, so on a multi-user (kiauh) layout give the absolute path
-  where you cloned — and note the update manager can only pull a repo that
-  user can write.
+  where you cloned — that user needs write access there (the `git pull`), and
+  the klipper user needs read access (the symlinks).
 * `primary_branch: main` must be stated; Moonraker's default is `master`.
-* `is_system_service: False` marks a plain repo (no systemd service of its
-  own). `managed_services: klipper` is deliberately **not** set. Moonraker's
-  git update is a pull plus dependency sync — pip into a declared venv, apt
-  packages from a declared json, `npm ci` when enabled — plus a restart of
-  declared services; those are app-shaped hooks, and they are why a service
-  app can come out of an update fully reinstalled. It never executes an
-  install script from the repo, which is the only thing that could deploy
-  MaskMesh, so a Klipper restart at that moment would restart files that
-  have not changed. The restart belongs after the deploy below.
+* `managed_services: klipper` is the hook that turns the update into the
+  deploy: Moonraker restarts the Klipper service after pulling this repo,
+  and the restart lands on the symlinks. (Moonraker's git update also syncs
+  declared dependencies — venv requirements, apt packages, npm — but those
+  are app-shaped hooks, and MaskMesh has nothing to declare.)
 
-That is the honest shape of a Moonraker-managed MaskMesh update: the update
-button does step 1 (the pull), never step 2 (the deploy). After updating in
-the UI, finish it:
+What that covers, and what it deliberately does not:
 
-```bash
-cd ~/maskmesh
-sudo -u klipper ./install.sh
-```
+* The extras: fully automatic.
+* `maskmesh/mask_mesh_settings.cfg`: never touched by an update — your
+  tuning is yours. New shipped defaults land in the clone's `cfg/` for
+  comparison, or re-run `install.sh --force-config` to replace (backup is
+  taken first).
+* Manual alternative: `git pull` in the clone, then `FIRMWARE_RESTART`.
+  Re-running `install.sh` is only needed after MOVING the clone.
 
-then restart Klipper. The edited `maskmesh/mask_mesh_settings.cfg` survives
-the re-run (it is backed up, not replaced), same as any upgrade.
+Two known side effects, neither a fault:
 
-Two known cosmetic effects, neither a fault:
-
-* After the first copy-install, Moonraker's **Klipper** entry may report
+* `install.sh` places three symlinks into your Klipper checkout, so
+  Moonraker's **Klipper** entry may report
   `Repo has untracked source files: ['klippy/extras/mask_mesh.py', ...]` on
-  the update page. Moonraker flags every untracked `.py` inside any tracked
-  repo, and `install.sh` copies two of them into the Klipper checkout — this
-  is expected noise from any copy-based plugin install, not corruption.
-* If you uninstall but leave the `[update_manager maskmesh]` section (or the
-  clone directory) behind, the update manager keeps tracking what the section
-  points at. Removing MaskMesh from Moonraker is: delete the section, restart
-  Moonraker, remove the clone.
+  the update page. Moonraker flags every untracked `.py` inside a tracked
+  repo — expected noise for any plugin installed outside its own repo, not
+  corruption.
+* The clone is load-bearing: move or delete it and Klipper fails loudly at
+  startup (missing module). Re-point from the new location:
+  `sudo -u klipper ./install.sh`.
+
+Removing MaskMesh from Moonraker: delete the `[update_manager maskmesh]`
+section, restart Moonraker, and remove the clone (a live section pointed at
+a deleted repo keeps a flagged update entry).
 
 ## It aborts before writing anything when
 

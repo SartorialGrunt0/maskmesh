@@ -238,6 +238,27 @@ ck "S17 warns backup failed" "grep -q 'could not back up' '$R/s17-un.log'"
 ck "S17 tuned settings file kept (fail closed)" "grep -q 'mask_margin: 7.0' '$R/s17/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
 ck "S17 extras still removed" "[[ ! -f '$R/s17/klipper/klippy/extras/mask_mesh.py' ]] && [[ ! -f '$R/s17/klipper/klippy/extras/mask_geometry.py' ]] && [[ ! -f '$R/s17/klipper/klippy/extras/first_layer.py' ]]"
 
+# ---- S18: extras are symlinks into the checkout — that symlink is what
+# makes a Moonraker update-manager pull + klipper restart the whole
+# deploy (Moonraker never executes repo install scripts). Pins: install
+# over legacy copies converts them, links resolve into THIS checkout,
+# re-install stays idempotent, uninstall removes the links, and the
+# settings file is NOT linked (it stays user-owned and copy-managed).
+mkroot s18
+printf '[printer]\n[bed_mesh]\n[exclude_object]\n' > "$R/s18/printer_data/config/printer.cfg"
+cp "$REPO/klippy/mask_mesh.py" "$R/s18/klipper/klippy/extras/mask_mesh.py"
+cp "$REPO/mask_geometry.py" "$R/s18/klipper/klippy/extras/mask_geometry.py"
+cp "$REPO/first_layer.py" "$R/s18/klipper/klippy/extras/first_layer.py"
+"$REPO/install.sh" --klipper-dir "$R/s18/klipper" --config-dir "$R/s18/printer_data/config" >"$R/s18.log" 2>&1; rc=$?
+ck "S18 install over legacy copies ok" "[[ $rc -eq 0 ]]"
+ck "S18 legacy copies became symlinks" "[[ -L '$R/s18/klipper/klippy/extras/mask_mesh.py' && -L '$R/s18/klipper/klippy/extras/mask_geometry.py' && -L '$R/s18/klipper/klippy/extras/first_layer.py' ]]"
+ck "S18 link resolves into this checkout" "[[ \$(readlink -f '$R/s18/klipper/klippy/extras/mask_mesh.py') == \$(readlink -f '$REPO/klippy/mask_mesh.py') ]]"
+ck "S18 settings cfg stays a real file" "[[ -f '$R/s18/printer_data/config/maskmesh/mask_mesh_settings.cfg' && ! -L '$R/s18/printer_data/config/maskmesh/mask_mesh_settings.cfg' ]]"
+"$REPO/install.sh" --klipper-dir "$R/s18/klipper" --config-dir "$R/s18/printer_data/config" >>"$R/s18.log" 2>&1; rc=$?
+ck "S18 re-install idempotent (still a link)" "[[ $rc -eq 0 ]] && [[ -L '$R/s18/klipper/klippy/extras/mask_mesh.py' ]]"
+"$REPO/install.sh" uninstall --klipper-dir "$R/s18/klipper" --config-dir "$R/s18/printer_data/config" >"$R/s18-un.log" 2>&1; rc=$?
+ck "S18 uninstall removes the links" "[[ $rc -eq 0 ]] && [[ ! -e '$R/s18/klipper/klippy/extras/mask_mesh.py' && ! -e '$R/s18/klipper/klippy/extras/mask_geometry.py' && ! -e '$R/s18/klipper/klippy/extras/first_layer.py' ]]"
+
 echo "-----"
 echo "PASS=$PASS FAIL=$FAIL"
 # Fail-closed: CI must go RED when any scenario fails (an echo-only tail

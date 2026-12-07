@@ -267,9 +267,16 @@ fi
 
 renamer_check
 
-install -D -m 0644 "$REPO/klippy/mask_mesh.py" "$B/mask_mesh.py"
-install -D -m 0644 "$REPO/mask_geometry.py" "$B/mask_geometry.py"
-install -D -m 0644 "$REPO/first_layer.py" "$B/first_layer.py"
+# Extras install as SYMLINKS into this checkout (KAMP-style): Moonraker's
+# update manager ends a git pull with a klipper restart, and with the
+# symlinks that restart loads the pulled code — the pull IS the deploy,
+# which matters because Moonraker never executes repo install scripts.
+# Consequence: the clone is load-bearing — move/delete it and klipper
+# fails loudly at startup (missing module); re-run this script from the
+# new location to re-point. -f converts legacy plain copies in place.
+ln -sfn "$REPO/klippy/mask_mesh.py" "$B/mask_mesh.py"
+ln -sfn "$REPO/mask_geometry.py" "$B/mask_geometry.py"
+ln -sfn "$REPO/first_layer.py" "$B/first_layer.py"
 
 # never clobber user tuning: keep a differing settings file unless asked
 if [[ -f "$CFG/mask_mesh_settings.cfg" ]] \
@@ -294,6 +301,8 @@ echo "  $B/mask_mesh.py"
 echo "  $B/mask_geometry.py"
 echo "  $B/first_layer.py"
 echo "  $CFG/mask_mesh_settings.cfg"
+echo "note: the extras are symlinks into $REPO — keep the clone; re-run this" \
+     "script there if you move it"
 
 if include_present; then
     echo "  include: already present in your config tree"

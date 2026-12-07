@@ -61,12 +61,10 @@ Restart Klipper after adding it.
 ### Updating
 
 ```bash
-cd maskmesh
-git pull
-sudo -u klipper ./install.sh      # recopies the updated files; then restart Klipper
+cd maskmesh && git pull   # then restart Klipper (FIRMWARE_RESTART)
 ```
 
-To let Mainsail/Fluidd's update manager track the clone instead of that `git pull`, add this to `moonraker.conf` and restart Moonraker:
+To make an update a button instead of that `git pull`, add this to `moonraker.conf` and restart Moonraker:
 
 ```ini
 [update_manager maskmesh]
@@ -74,10 +72,10 @@ type: git_repo
 path: ~/maskmesh
 origin: https://github.com/SartorialGrunt0/maskmesh.git
 primary_branch: main
-is_system_service: False
+managed_services: klipper
 ```
 
-Moonraker's update manager never executes an installer script, so the update button refreshes the clone and you still re-run `install.sh` to deploy it into Klipper. Full behavior: [docs/installation.md](docs/installation.md#updating-via-moonrakers-update-manager).
+The extras are symlinked into Klipper from the clone, so the update manager's pull + Klipper restart is the whole deploy — nothing to re-run afterward. Full behavior: [docs/installation.md](docs/installation.md#updating-via-moonrakers-update-manager).
 
 ### Uninstalling
 
