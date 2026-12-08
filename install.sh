@@ -39,6 +39,9 @@ INCLUDE_RE='^[[:space:]]*\[include[[:space:]]+[^]]*maskmesh/mask_mesh_settings\.
 MOONRAKER_CONF="$CONFIG_DIR/moonraker.conf"
 UM_FILE="$CONFIG_DIR/maskmesh-update.cfg"
 UM_INC='[include maskmesh-update.cfg]'
+# ACTIVE include line only: a commented '# [include ...]' must not count as
+# present (install would silently skip the line and still claim registration)
+UM_INC_RE='^[[:space:]]*\[include[[:space:]]+maskmesh-update\.cfg\]'
 
 die() { echo "maskmesh install: $*" >&2; exit 1; }
 
@@ -84,6 +87,26 @@ resolve_includes() {
             for m in "$dir"/$inc; do queue+=("$m"); done
         done < "$f"
     done
+}
+
+glob_would_load_um() {
+    # A printer.cfg include GLOB that would pick up maskmesh-update.cfg
+    # makes Klipper parse [update_manager] on startup — not a Klipper
+    # section, so klipper aborts. Detect it from the RAW patterns (the
+    # file does not exist yet, so glob expansion cannot see it).
+    local f dir line inc re
+    while IFS= read -r f; do
+        dir="$(dirname "$f")"
+        re='^[[:space:]]*\[include[[:space:]]+([^]]+)\]'
+        while IFS= read -r line; do
+            [[ "$line" =~ $re ]] || continue
+            inc="${BASH_REMATCH[1]}"
+            [[ "$inc" == *[\*\?\[]* ]] || continue
+            # shellcheck disable=SC2053  # RHS is intentionally a glob
+            [[ "$UM_FILE" == "$dir"/$inc ]] && return 0
+        done < "$f"
+    done < <(resolve_includes "$PRINTER_CFG")
+    return 1
 }
 
 renamer_check() {
@@ -233,8 +256,8 @@ if [[ "$ACTION" == uninstall ]]; then
         echo "removed $UM_FILE"
         um_dirty=1
     fi
-    if [[ -f "$MOONRAKER_CONF" ]] && grep -qF "$UM_INC" "$MOONRAKER_CONF" 2>/dev/null; then
-        if grep -vF "$UM_INC" "$MOONRAKER_CONF" > "$UM_FILE.tmp-$$" 2>/dev/null \
+    if [[ -f "$MOONRAKER_CONF" ]] && grep -qE "$UM_INC_RE" "$MOONRAKER_CONF" 2>/dev/null; then
+        if grep -vE "$UM_INC_RE" "$MOONRAKER_CONF" > "$UM_FILE.tmp-$$" 2>/dev/null \
            && mv "$UM_FILE.tmp-$$" "$MOONRAKER_CONF" 2>/dev/null; then
             echo "removed the '$UM_INC' line from moonraker.conf"
             um_dirty=1
@@ -339,11 +362,20 @@ if [[ -e "$MOONRAKER_CONF" ]]; then
     if grep -qE '^[[:space:]]*\[update_manager[[:space:]]+maskmesh\]' "$MOONRAKER_CONF" 2>/dev/null; then
         echo "note: [update_manager maskmesh] already in moonraker.conf —" \
              "leaving your registration alone"
+    elif glob_would_load_um; then
+        echo "WARNING: a printer.cfg include GLOB would load $UM_FILE into" >&2
+        echo "WARNING: Klipper; it holds [update_manager], not a Klipper section," >&2
+        echo "WARNING: so Klipper would abort at startup. Not registering — add the" >&2
+        echo "WARNING: section to moonraker.conf manually (docs/installation.md)." >&2
     else
         um_origin="https://github.com/SartorialGrunt0/maskmesh.git"
         um_branch="main"
         if git -C "$REPO" rev-parse --git-dir >/dev/null 2>&1; then
             _u="$(git -C "$REPO" config --get remote.origin.url 2>/dev/null || true)"
+            # never persist credentials embedded in an https remote
+            if [[ "$_u" =~ ^(https?://)[^/@]+@(.+)$ ]]; then
+                _u="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+            fi
             [[ -n "$_u" ]] && um_origin="$_u"
             _b="$(git -C "$REPO" symbolic-ref refs/remotes/origin/HEAD 2>/dev/null || true)"
             [[ -n "$_b" ]] && um_branch="${_b#refs/remotes/origin/}"
@@ -363,7 +395,7 @@ managed_services: klipper"
                 printf '%s\n' "$um_content" | sed 's/^/  | /' >&2
             fi
         fi
-        if [[ -f "$UM_FILE" ]] && ! grep -qF "$UM_INC" "$MOONRAKER_CONF" 2>/dev/null; then
+        if [[ -f "$UM_FILE" ]] && ! grep -qE "$UM_INC_RE" "$MOONRAKER_CONF" 2>/dev/null; then
             # never append onto a newline-less last line — that merges the
             # directive into it and corrupts a file we do not own
             [[ -n "$(tail -c1 "$MOONRAKER_CONF" 2>/dev/null)" ]] \
@@ -391,7 +423,9 @@ if include_present; then
     echo "  include: already present in your config tree"
     placement_warn
     echo ""
-    echo "restart klipper (FIRMWARE_RESTART or the klipper service) to load."
+    echo "restart the Klipper service (sudo systemctl restart klipper) to load."
+    echo "FIRMWARE_RESTART re-runs startup in the same process and does NOT"
+    echo "re-import changed Python modules."
 else
     cat <<EOF
 
@@ -403,6 +437,8 @@ NEXT STEP — add this line to printer.cfg, ABOVE the '#*#' SAVE_CONFIG block:
   (an include below that header makes klipper silently discard every
    saved value — probe z_offset, profiles, PID tuning)
 
-Then restart klipper (FIRMWARE_RESTART or the klipper service) to load.
+Then restart the Klipper service (sudo systemctl restart klipper) to load.
+FIRMWARE_RESTART re-runs startup in the same process and does NOT re-import
+changed Python modules.
 EOF
 fi

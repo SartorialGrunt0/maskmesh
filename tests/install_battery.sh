@@ -164,8 +164,14 @@ ck "S11 aborts" "[[ $rc -ne 0 ]]"
 ck "S11 cfg untouched, no backup" "[[ '$md5a' == \$(md5sum '$R/s11/printer_data/config/printer.cfg' | cut -d' ' -f1) ]] && ! ls '$R/s11/printer_data/config/'*.maskmesh-bak* >/dev/null 2>&1"
 ck "S11 no extras written" "[[ ! -f '$R/s11/klipper/klippy/extras/mask_mesh.py' ]]"
 
-# ---- S12: git tree untouched by installer syntax check
-cd "$REPO" && ck "S12 no dirty pyc" "! git status --porcelain | grep -q pycache"
+# ---- S12: installer writes no bytecode. The old check used `git status`
+# for pycache, but __pycache__/*.pyc are gitignored — it could not fail.
+# Check the FILESYSTEM after a real install instead.
+mkroot s12
+printf '[printer]\n[bed_mesh]\n[exclude_object]\n' > "$R/s12/printer_data/config/printer.cfg"
+"$REPO/install.sh" --klipper-dir "$R/s12/klipper" --config-dir "$R/s12/printer_data/config" >"$R/s12.log" 2>&1; rc=$?
+ck "S12 install ok" "[[ $rc -eq 0 ]]"
+ck "S12 no bytecode written by installer" "! find '$R/s12/klipper' '$R/s12/printer_data' \( -name '*.pyc' -o -name '__pycache__' \) | grep -q ."
 
 # ---- S13: root guard refuses uid 0 BEFORE ANY write (id shim, not real sudo)
 mkdir -p "$R/shim"
@@ -218,7 +224,14 @@ ck "S15 install ok" "[[ $rc -eq 0 ]]"
 ck "S15 no ADAPTIVE injection" "! grep -q \"'ADAPTIVE' not in params\" '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
 ck "S15 raise gated on ADAPTIVE" "grep -qF \"'ADAPTIVE' in params and params['ADAPTIVE']|int != 0\" '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
 ck "S15 still captures polygons" "grep -q 'MASKMESH_SET POLYGONS' '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
-ck "S15 staging gated on ADAPTIVE" "grep -q '^    MASKMESH_SET' '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
+# Position, not indentation alone: MASKMESH_SET must sit BETWEEN the
+# outer ADAPTIVE if and its endif (the old indent-only grep passed for
+# the ungated form too).
+S15CFG="$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg"
+s15_if=$(grep -nF "  {% if 'ADAPTIVE' in params" "$S15CFG" | head -1 | cut -d: -f1 || true)
+s15_ms=$(grep -nF "    MASKMESH_SET" "$S15CFG" | head -1 | cut -d: -f1 || true)
+s15_end=$(awk '/^  \{% endif %\}$/{print NR; exit}' "$S15CFG")
+ck "S15 staging gated on ADAPTIVE" "[[ -n '$s15_if' && -n '$s15_ms' && -n '$s15_end' && '$s15_if' -lt '$s15_ms' && '$s15_ms' -lt '$s15_end' ]]"
 ck "S15 forward line exists" "grep -q '^[[:space:]]*_BED_MESH_CALIBRATE' '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
 ck "S15 forward line injects nothing" "! grep '^[[:space:]]*_BED_MESH_CALIBRATE' '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg' | grep -q ADAPTIVE"
 
