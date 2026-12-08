@@ -127,7 +127,7 @@ def test_arc_linearized_on_circle(tmp_path):
     # must lie ON the arc, not across it.
     lines = [";LAYER_CHANGE", DEFINE,
              "G1 X0 Y0 F6000",
-             "G2 X10 Y10 I10 J0 F2000"]
+             "G2 X10 Y10 I10 J0 E1.0 F2000"]
     segs = parse_first_layer(write_gcode(tmp_path, lines))
     assert len(segs) >= 4                     # several chords, not one
     cx, cy = 10.0, 0.0                        # center = start + (I, J)
@@ -323,7 +323,7 @@ def test_arc_single_center_param_defaults_other_zero(tmp_path):
     # Firmware semantics: an omitted I (or J) defaults to 0 — the arc is
     # fully determined, so it must linearize, not raise.
     lines = [";LAYER_CHANGE", DEFINE,
-             "G1 X0 Y0 F6000", "G2 X10 Y0 I5"]     # half circle, J=0
+             "G1 X0 Y0 F6000", "G2 X10 Y0 I5 E1.0"]     # half circle, J=0
     segs = parse_first_layer(write_gcode(tmp_path, lines))
     assert len(segs) >= 2
     for seg in segs:
@@ -621,3 +621,137 @@ def test_module_clock_hooks_are_monotonic():
     # without klippy; tests monkeypatch fl._clock, nothing else).
     import time as _t
     assert fl._clock is _t.monotonic
+
+
+# ---------------------------------------------------------------------
+# Review-round pins (2026-12-08): parser laws that were implemented but
+# not load-bearing, plus the by-object witness the klippy caller uses.
+# ---------------------------------------------------------------------
+
+def test_arc_without_e_is_travel(tmp_path):
+    # E is not modal: firmware treats a G2/G3 with no E as a travel. The
+    # old code marked such arcs as extruding, inventing contact.
+    lines = [";LAYER_CHANGE", DEFINE, "G1 X0 Y0 F6000",
+             "G2 X10 Y10 I10 J0", ";LAYER_CHANGE"]
+    assert parse_first_layer(write_gcode(tmp_path, lines)) == []
+
+
+def test_zero_extrusion_layer1_does_not_leak_layer2(tmp_path):
+    # Two markers with no extrusion between: layer 1 is EMPTY. The old
+    # boundary rule ('end only if started') handed layer 2's plastic to
+    # the caller as layer 1 — a silent wrong mask, never an error.
+    lines = [";LAYER_CHANGE", DEFINE, "G1 X0 Y0 F6000",
+             ";LAYER_CHANGE", "G1 X10 Y0 E1.0 F1200", ";LAYER_CHANGE"]
+    assert parse_first_layer(write_gcode(tmp_path, lines)) == []
+
+
+def test_g90_restores_absolute_after_g91(tmp_path):
+    lines = [";LAYER_CHANGE", DEFINE, "G1 X0 Y0 F6000", "G91",
+             "G1 X10 Y0 E0.5 F1200", "G90",
+             "G1 X50 Y0 E1.0 F1200"]
+    assert parse_first_layer(write_gcode(tmp_path, lines)) == \
+        [(0.0, 0.0, 10.0, 0.0), (10.0, 0.0, 50.0, 0.0)]
+
+
+def test_m82_restores_absolute_e(tmp_path):
+    # After absolute E=1.0, a relative move, then M82: E0.5 is an E
+    # DECREASE (not extruding). Without the M82 restore it would read as
+    # a relative E>0 move and add a phantom segment.
+    lines = [";LAYER_CHANGE", DEFINE, "G1 X0 Y0 E1.0 F1200",
+             "M83", "G1 X10 Y0 E0.5 F1200",
+             "M82", "G1 X20 Y0 E0.5 F1200"]
+    assert parse_first_layer(write_gcode(tmp_path, lines)) == \
+        [(0.0, 0.0, 10.0, 0.0)]
+
+
+def test_g92_e_reset_makes_absolute_extrusion_relative_to_reset(tmp_path):
+    lines = [";LAYER_CHANGE", DEFINE, "G1 X0 Y0 F6000",
+             "G1 X10 Y0 E1.0 F1200", "G92 E0",
+             "G1 X20 Y0 E0.5 F1200"]
+    assert parse_first_layer(write_gcode(tmp_path, lines)) == \
+        [(0.0, 0.0, 10.0, 0.0), (10.0, 0.0, 20.0, 0.0)]
+
+
+def test_pre_marker_arc_tracks_position(tmp_path):
+    # Start-gcode arcs are never emitted, but their endpoint moves the
+    # tracked position — the next layer-1 move must start where the arc
+    # ended, not at the pre-arc point.
+    lines = ["G1 X10 Y10 F6000", "G2 X30 Y10 I10 J0 E2",
+             ";LAYER_CHANGE", DEFINE,
+             "G1 X35 Y10 E3 F1200", ";LAYER_CHANGE"]
+    assert parse_first_layer(write_gcode(tmp_path, lines)) == \
+        [(30.0, 10.0, 35.0, 10.0)]
+
+
+def test_islands_default_is_conn8():
+    assert len(islands({(0, 0), (1, 1)})) == 1
+
+
+def test_island_bbox_margin_dilation_pinned(tmp_path):
+    # island-bbox keeps a cell iff any island box EXPANDED BY MARGIN
+    # covers it; the shipped mode dilates, so a margin-ring cell must be
+    # kept. Every other island-bbox test used margin 0.
+    segs = [(0.0, 0.0, 1.0, 0.0), (99.0, 0.0, 100.0, 0.0)]
+    gx = gy = [0.0, 50.0, 100.0]
+    polys = [[(-100.0, -100.0), (200.0, -100.0),
+              (200.0, 200.0), (-100.0, 200.0)]]
+    _, _, info = fl.derived_masks(gx, gy, segs, polys, 0.0)
+    assert info["bbox_mem"][0][1] is False
+    _, _, info_m = fl.derived_masks(gx, gy, segs, polys, 60.0)
+    assert info_m["bbox_mem"][0][1] is True
+
+
+def test_descending_lattice_is_rejected():
+    # Indexing contract: masks follow the caller's lattice order. A
+    # descending grid used to be silently re-sorted in one place and
+    # indexed in another (wrong columns, no error).
+    with pytest.raises(FirstLayerError):
+        fl.derived_masks([100.0, 60.0, 20.0], [0.0, 50.0], [],
+                         [[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]], 0.0)
+
+
+def test_rasterize_and_buckets_tick_under_pressure(monkeypatch):
+    # Direct per-phase pins: the derived_masks-level test could be
+    # satisfied by other loops, leaving these two untested.
+    monkeypatch.setattr(fl, "TICK_CHECK", 2)
+    monkeypatch.setattr(fl, "TICK_WORK", 2)
+    segs = [(0.0, 0.0, 10.0, 0.0)] * 10
+    hits = []
+    fl.rasterize(segs, [0.0, 50.0], [0.0, 50.0],
+                 tick=lambda: hits.append(1))
+    assert hits
+    bucket_hits = []
+    fl._seg_buckets(segs, [0.0, 50.0], [0.0, 50.0], 10.0,
+                    tick=lambda: bucket_hits.append(1))
+    assert bucket_hits
+
+
+def test_membership_and_floor_loops_tick():
+    # The polygon membership/floor passes run synchronously during
+    # start_probe too; the pacer law applies to them (69-85 ms measured
+    # un-ticked at 9x9 with 12 objects).
+    poly = [(-100.0, -100.0), (200.0, -100.0),
+            (200.0, 200.0), (-100.0, 200.0)]
+    hits = []
+    mem = mg.build_membership([0.0, 1.0], [0.0, 1.0], [poly],
+                              tick=lambda: hits.append(1))
+    assert len(hits) == 4
+    floor_hits = []
+    mg.ensure_min_coverage([row[:] for row in mem], [0.0, 1.0], [0.0, 1.0],
+                           [poly], tick=lambda: floor_hits.append(1))
+    assert floor_hits
+
+
+def test_parse_stats_reports_started_objects(tmp_path):
+    # The by-object witness: EXCLUDE_OBJECT_START names seen in the
+    # captured layer-1 window. One name for a two-object file is the
+    # sequential-print signature the klippy caller refuses.
+    lines = [";LAYER_CHANGE",
+             "EXCLUDE_OBJECT_DEFINE NAME=a POLYGON=[[0,0],[1,0],[1,1]]",
+             "EXCLUDE_OBJECT_DEFINE NAME=b POLYGON=[[5,5],[6,5],[6,6]]",
+             "EXCLUDE_OBJECT_START NAME=a",
+             "G1 X0 Y0 F6000", "G1 X1 Y0 E1 F1200",
+             ";LAYER_CHANGE"]
+    stats = {}
+    parse_first_layer(write_gcode(tmp_path, lines), stats=stats)
+    assert stats["starts"] == frozenset({"a"})

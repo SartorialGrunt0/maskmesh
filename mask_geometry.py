@@ -123,15 +123,22 @@ def dist_to_polygons(x, y, polygons):
     return best
 
 
-def build_membership(grid_xs, grid_ys, polygons, margin=0.0):
+def build_membership(grid_xs, grid_ys, polygons, margin=0.0, tick=None):
     """Boolean lattice: cell kept = inside ANY polygon OR within `margin`
-    of any polygon edge (inclusive of the boundary)."""
+    of any polygon edge (inclusive of the boundary).
+
+    tick: optional zero-arg callback, invoked once per lattice cell. The
+    CALLER owns pacing (first_layer.pacer wraps a reactor yield): this
+    function runs synchronously inside start_probe while a print moves.
+    """
     if not polygons:
         return [[False] * len(grid_xs) for _ in grid_ys]
     rows = []
     for y in grid_ys:
         row = []
         for x in grid_xs:
+            if tick is not None:
+                tick()
             kept = any(point_in_polygon(x, y, poly) for poly in polygons)
             if not kept and margin > 0.0:
                 kept = dist_to_polygons(x, y, polygons) <= margin + 1e-9
@@ -140,19 +147,23 @@ def build_membership(grid_xs, grid_ys, polygons, margin=0.0):
     return rows
 
 
-def ensure_min_coverage(membership, grid_xs, grid_ys, polygons, margin=0.0):
+def ensure_min_coverage(membership, grid_xs, grid_ys, polygons, margin=0.0,
+                        tick=None):
     """Floor: every object must keep at least one lattice cell. An
     object entirely between lattice points (small part, coarse adapted
     lattice) would otherwise probe nothing under it. Coverage is checked
     PER OBJECT (union coverage by a neighbour doesn't count). Returns
     the list of forced (row, col) cells; membership is updated in
-    place."""
+    place. `tick` (optional) is invoked once per cell; the caller owns
+    pacing."""
     forced = []
     for poly in polygons:
         covered = False
         best = None
         for r, y in enumerate(grid_ys):
             for c, x in enumerate(grid_xs):
+                if tick is not None:
+                    tick()
                 if point_in_polygon(x, y, poly):
                     covered = True
                     break

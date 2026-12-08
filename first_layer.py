@@ -26,7 +26,16 @@
 #     R-without-I/J and closed full circles (incl. the no-XY 'P' form)
 #     RAISE instead of guessing.
 #   * G90/G91 XY move modes and G92 X/Y position resets are tracked.
-#   * Parsing stops at the end of layer 1: ~1-2k lines of a 32 MB file.
+#   * Parsing stops at the end of layer 1. A brim-heavy layer can still
+#     be tens of thousands of lines (~0.1 s parse on a Pi-class host);
+#     the parser yields through the pacer so a live print's move queue
+#     does not starve.
+#
+# `stats` (optional dict) receives `starts`: the EXCLUDE_OBJECT_START
+# names seen inside the captured layer-1 window. The klippy caller
+# compares that count with the defined objects to detect sequential
+# ("by object") prints, where one contiguous layer-1 region covers only
+# the first-printed object.
 #
 # Cell convention matches mask_geometry: row -> grid_ys, col -> grid_xs;
 # a point maps to the nearest lattice point (Voronoi partition of the
@@ -101,12 +110,17 @@ def _fields(tokens):
     return out
 
 
-def parse_first_layer(path, tick=None):
+def parse_first_layer(path, tick=None, stats=None):
     """Extruding XY segments of layer 1 as (x0, y0, x1, y1) tuples.
 
     tick: optional zero-arg callback, invoked by time-budgeted pacing
     (motion-safety chunking — _pacer; the klippy caller yields to the
     reactor between chunks).
+
+    stats: optional dict; receives `starts` = the set of
+    EXCLUDE_OBJECT_START names seen in the captured layer-1 window
+    (used by the klippy caller to detect by-object/sequential prints,
+    where this one contiguous region covers only the first object).
 
     Raises FirstLayerError on unreadable files, files with no layer
     marker at all, and arcs whose geometry is ambiguous (R-without-IJ,
@@ -118,6 +132,7 @@ def parse_first_layer(path, tick=None):
         raise FirstLayerError(f"cannot read gcode file: {exc}")
     segs = []
     pre = []                 # post-marker, pre-define extrusion (purge?)
+    starts = set()           # EXCLUDE_OBJECT_START names in layer 1
     x = y = None
     e_abs = 0.0
     rel_e = False
@@ -138,12 +153,23 @@ def parse_first_layer(path, tick=None):
                     continue
                 if any(s.startswith(m) for m in LAYER_MARKERS):
                     # Layer 1 ENDS at the first marker that arrives after
-                    # layer-1 extrusion began. The file's FIRST marker
-                    # opens layer 1 (it can never end it); extrusion seen
-                    # before it belongs to start gcode and is discarded.
-                    if started:
-                        return _finish(segs, pre, define_seen)
+                    # layer-1 extrusion began — and also at the SECOND
+                    # marker when layer 1 has no extrusion at all (a
+                    # silently skipped layer must not hand layer 2's
+                    # plastic to the caller as layer 1). The file's FIRST
+                    # marker opens layer 1 (it can never end it);
+                    # extrusion seen before it belongs to start gcode and
+                    # is discarded.
+                    if started or marker_seen:
+                        return _finish(segs, pre, define_seen, stats,
+                                       starts)
                     marker_seen = True
+                    continue
+                if s.startswith("EXCLUDE_OBJECT_START"):
+                    if marker_seen:
+                        for tok in s.split()[1:]:
+                            if tok.upper().startswith("NAME="):
+                                starts.add(tok.split("=", 1)[1])
                     continue
                 if s.startswith("EXCLUDE_OBJECT_DEFINE"):
                     if not define_seen:
@@ -231,22 +257,25 @@ def parse_first_layer(path, tick=None):
     if not marker_seen:
         raise FirstLayerError(
             "no layer marker found — cannot establish layer-1 boundary")
-    return _finish(segs, pre, define_seen)
+    return _finish(segs, pre, define_seen, stats, starts)
 
 
-def _finish(segs, pre, define_seen):
+def _finish(segs, pre, define_seen, stats=None, starts=None):
     """A file that never emits EXCLUDE_OBJECT_DEFINE has no purge
     boundary to draw — its whole layer-1 extrusion stands as contact
     candidates (nothing to filter against)."""
+    if stats is not None:
+        stats["starts"] = frozenset(starts or ())
     return segs if define_seen else pre
 
 
 def _arc_extrudes(fl, rel_e, e_abs):
-    """Arcs extrude unless an explicit E field says otherwise: a silent
-    G2 continues the live extrusion; only an explicit no-increase E (or
-    E == 0 in relative mode) marks it as a travel."""
+    """G-code law: E is not modal — a move without E does not extrude.
+    A silent G2/G3 is a travel arc (no plastic), so it contributes no
+    contact; only an explicit E increase (absolute) or E > 0 (relative
+    M83) is extruding."""
     if "E" not in fl:
-        return True
+        return False
     if rel_e:
         return fl["E"] > 0.0
     return fl["E"] > e_abs + FIRST_LAYER_END_EPS
@@ -288,6 +317,18 @@ def _arc_segments(cmd, x, y, nx, ny, fl):
             for k in range(n)]
 
 
+def _require_ascending(coords, what):
+    """Lattice order IS the mask's indexing contract (mask_geometry row/
+    col convention). rasterize sorts internally but derived_masks indexes
+    the caller's lists, so a shuffled/descending lattice would silently
+    mark the wrong columns — a loud reject is the only safe answer."""
+    coords = list(coords)
+    if any(b <= a for a, b in zip(coords, coords[1:])):
+        raise FirstLayerError(
+            "%s lattice must be strictly ascending" % what)
+    return coords
+
+
 def rasterize(segments, grid_xs, grid_ys, tick=None):
     """Lattice cells whose Voronoi territory a segment touches, as a set
     of (row, col).
@@ -298,7 +339,8 @@ def rasterize(segments, grid_xs, grid_ys, tick=None):
     midpoints to its neighbours; edge cells own everything beyond,
     matching the clamp policy. Rows follow grid_ys, cols follow grid_xs
     (mask_geometry convention)."""
-    xs, ys = sorted(grid_xs), sorted(grid_ys)
+    xs = _require_ascending(grid_xs, "x")
+    ys = _require_ascending(grid_ys, "y")
     if not xs or not ys:
         raise FirstLayerError("empty lattice")
 
@@ -426,28 +468,48 @@ def derived_masks(gx, gy, segs, polys, margin, tick=None):
     cells = rasterize(segs, gx, gy, tick=tick)
     isl = islands(cells)
     boxes = island_bboxes(isl, gx, gy)
+    step = _pacer(tick)
     n_out = 0
     for r, c in cells:
+        if step is not None:
+            step()
         x, y = gx[c], gy[r]
         if (not any(mg.point_in_polygon(x, y, p) for p in polys)
                 and mg.dist_to_polygons(x, y, polys) > margin):
             n_out += 1
     buckets = (_seg_buckets(segs, gx, gy, margin, tick=tick)
                if margin > 0.0 else {})
-    footprint_mem = [[((r, c) in cells or margin > 0.0
-                       and any(mg._seg_dist(x, y, s[0], s[1], s[2], s[3])
-                               <= margin
-                               for s in buckets.get((r, c), ())))
-                      for c, x in enumerate(gx)] for r, y in enumerate(gy)]
-    poly_mem = mg.build_membership(gx, gy, polys, margin)
+    footprint_mem = []
+    for r, y in enumerate(gy):
+        row = []
+        for c, x in enumerate(gx):
+            if step is not None:
+                step()
+            kept = (r, c) in cells
+            if not kept and margin > 0.0:
+                kept = any(mg._seg_dist(x, y, s[0], s[1], s[2], s[3])
+                           <= margin
+                           for s in buckets.get((r, c), ()))
+            row.append(kept)
+        footprint_mem.append(row)
+    # one membership build per call: the klippy caller reuses it for the
+    # containment evidence instead of rebuilding the same grid (69-190 ms
+    # at 9x9-15x15 on a Pi 5, measured 2026-12-08)
+    poly_mem = mg.build_membership(gx, gy, polys, margin, tick=step)
     hybrid_mem = [[footprint_mem[r][c] and poly_mem[r][c]
                     for c in range(len(gx))] for r in range(len(gy))]
-    bbox_mem = [[any(b[0] - margin <= x <= b[2] + margin
-                     and b[1] - margin <= y <= b[3] + margin
-                     for b in boxes)
-                 for x in gx] for y in gy]
+    bbox_mem = []
+    for y in gy:
+        row = []
+        for x in gx:
+            if step is not None:
+                step()
+            row.append(any(b[0] - margin <= x <= b[2] + margin
+                           and b[1] - margin <= y <= b[3] + margin
+                           for b in boxes))
+        bbox_mem.append(row)
     info = {"islands": len(isl), "boxes": boxes, "cells": len(cells),
-            "outside": n_out, "bbox_mem": bbox_mem,
+            "outside": n_out, "bbox_mem": bbox_mem, "poly_mem": poly_mem,
             "cond_footprint": _conditioning(footprint_mem),
             "cond_hybrid": _conditioning(hybrid_mem),
             "cond_bbox": _conditioning(bbox_mem)}
@@ -461,10 +523,8 @@ def _seg_buckets(segs, gx, gy, margin, tick=None):
     bucket is a superset of the distance predicate: identical masks,
     cost O(segs * buckets-per-seg) instead of O(cells * segs). The
     dilation still runs the exact _seg_dist on each candidate."""
-    if len(gx) < 2 or gx[1] < gx[0]:
-        gx = sorted(gx)
-    if len(gy) < 2 or gy[1] < gy[0]:
-        gy = sorted(gy)
+    gx = _require_ascending(gx, "x")
+    gy = _require_ascending(gy, "y")
     buckets = {}
     tick = _pacer(tick)
     for k, seg in enumerate(segs):
@@ -493,3 +553,8 @@ def _conditioning(mem):
     rows = [sum(row) for row in mem if sum(row)]
     cols = [sum(col) for col in zip(*mem) if sum(col)]
     return min(rows + cols) if rows and cols else 0
+
+
+# Public name for the klippy caller: mask_mesh wraps its reactor yield
+# with this pacer before handing it to mask_geometry's per-cell loops.
+pacer = _pacer
