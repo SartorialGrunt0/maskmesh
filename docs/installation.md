@@ -104,7 +104,9 @@ registers this automatically when `moonraker.conf` exists: it writes
 and its real git remote, so a fork registers the fork) and adds exactly one
 `[include maskmesh-update.cfg]` line to `moonraker.conf` — the file it
 otherwise never touches, and an inline `[update_manager maskmesh]` you wrote
-yourself is left alone. The registered section is this one:
+yourself is left alone. The registered section has this shape (the installer
+writes your actual absolute checkout path plus the clone's real remote and
+branch):
 
 ```ini
 [update_manager maskmesh]
@@ -130,13 +132,19 @@ Field notes:
 
 What that covers, and what it deliberately does not:
 
-* The extras: fully automatic.
+* The extras: automatic for files already installed. A release that **adds** a
+  shipped file needs one `install.sh` re-run — the update manager pulls the
+  clone and restarts Klipper, but it cannot create a new symlink (this release
+  adds `first_layer.py`, so existing installs re-run `install.sh` once).
 * `maskmesh/mask_mesh_settings.cfg`: never touched by an update — your
   tuning is yours. New shipped defaults land in the clone's `cfg/` for
   comparison, or re-run `install.sh --force-config` to replace (backup is
   taken first).
-* Manual alternative: `git pull` in the clone, then `FIRMWARE_RESTART`.
-  Re-running `install.sh` is only needed after MOVING the clone.
+* Manual alternative: `git pull` in the clone, then restart the Klipper
+  **service** (`sudo systemctl restart klipper`). `FIRMWARE_RESTART` re-runs
+  startup in the same process and does NOT re-import changed Python modules —
+  it will keep running the old code. Re-running `install.sh` is also needed
+  after MOVING the clone, or when a release adds a shipped file.
 
 Two known side effects, neither a fault:
 
@@ -151,10 +159,11 @@ Two known side effects, neither a fault:
   `sudo -u klipper ./install.sh`.
 
 Removing MaskMesh from Moonraker: `install.sh uninstall` deletes
-`maskmesh-update.cfg` and its include line (your `moonraker.conf` ends up
-byte-identical to before the install); a manually added section and the
-clone are yours to remove. Restart Moonraker afterward — a live section
-pointed at a deleted repo keeps a flagged update entry.
+`maskmesh-update.cfg` and its include line (your `moonraker.conf` is left
+equivalent to before the install — the one include line removed; a file that
+lacked a trailing newline gets one added on install and keeps it); a manually
+added section and the clone are yours to remove. Restart Moonraker afterward —
+a live section pointed at a deleted repo keeps a flagged update entry.
 
 ## It aborts before writing anything when
 

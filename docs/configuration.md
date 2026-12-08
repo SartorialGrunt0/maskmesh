@@ -14,7 +14,7 @@ This file is yours to edit — an edited copy is kept on upgrade.
 | `mask_margin_factor` | `0.5` | derived margin = `factor × d`, where `d` is the larger adapted probe spacing of this calibrate. |
 | `mask_margin_cap` | `25.0` | upper bound (mm) on the derived margin, so coarse lattices don't dilate into a near-full grid. |
 | `verbose` | `True` | echo calibrate diagnostics into the console/gcode response, not only `klippy.log`. |
-| `object_source` | `polygon` (commented out in the shipped file) | how bed contact is decided: `polygon` = the slicer's projection polygons (the shipped behavior, byte-identical); `footprint` = first-layer extrusion occupancy, parsed from the file under print (prunes overhang/bridge shadow, keeps brim/raft contact); `island-bbox` = each connected footprint island's bounding box; `hybrid` = footprint ∧ polygon (a cell is kept only if BOTH signals claim contact). Derived sources parse only layer 1 (~ms) and **fail safe**: any parse failure, missing file or unloaded print falls back to the polygon path — which probes a superset — with the reason visible in `MASKMESH_STATUS`. The `polygon` default is deliberate: derived modes are opt-in until the real-device A/B ships a new default. |
+| `object_source` | `polygon` (commented out in the shipped file) | how bed contact is decided: `polygon` = the slicer's projection polygons (the shipped behavior, byte-identical); `footprint` = first-layer extrusion occupancy, parsed from the file under print (prunes overhang/bridge shadow, keeps brim/raft contact); `island-bbox` = each connected footprint island's bounding box; `hybrid` = footprint ∧ polygon (a cell is kept only if BOTH signals claim contact). Derived sources parse only layer 1 (~0.1 s on a dense brim-heavy layer, paced). The fallback is **loud and mode-dependent**: `hybrid` falls back to the polygon path (a superset of its AND, so coverage can only grow), while `footprint`/`island-bbox` probe the **full grid** — their contact can lie outside the projection (brim/raft), so polygon could drop cells those modes exist to keep. Prints sliced **by object** (sequential) are refused for derived modes (one layer-1 window sees only the first object). The reason is always visible in `MASKMESH_STATUS`. The `polygon` default is deliberate: derived modes are opt-in until the real-device A/B ships a new default. |
 
 The margin is the only knob that changes *what* gets probed; the derivation is
 explained in [how-it-works](how-it-works.md) and its cost in
@@ -110,13 +110,26 @@ Each records its reason, so `MASKMESH_STATUS` always explains itself:
 | mask keeps every cell | `mask kept every lattice cell` |
 | probed count ≠ plan | `finalize length mismatch — raw passthrough to stock` |
 
-Derived `object_source` modes have one more fallback class that does **not**
-disable masking — it keeps masking, from the polygon source (a superset, so
-the fallback can only add coverage), and says so on the status line as
-`source=polygon (fallback: <why>)`. The `<why>` strings, verbatim:
-`no [virtual_sdcard] configured`, `no print file loaded`,
-`no layer marker found — cannot establish layer-1 boundary`,
-`cannot read <path> (<os error>)`, `gcode read failed mid-file: <error>`,
-`cannot read gcode file: <error>`, plus any arc-ambiguity message from the
-parser. The calibrate itself was masked — `masked=True` — so the line has no
-`— <reason>` suffix; the note replaces it.
+Derived `object_source` modes fall back in two shapes, both loud:
+
+* `hybrid` falls back to the **polygon source** and keeps masking — polygon is
+  a superset of hybrid's AND, so coverage can only grow. The status line reads
+  `source=polygon (fallback: <why>)`; the calibrate is `masked=True`, so it has
+  no `— <reason>` suffix.
+* `footprint` and `island-bbox` fall back to the **full grid** and disable
+  masking (`masked=False`, `source=none`) — their contact can lie outside the
+  projection polygons (brim/raft), so the polygon subset would silently probe
+  fewer cells than the configured mode. The `— <reason>` suffix carries the why.
+
+This also covers prints sliced **by object** (sequential): the parser captures
+one contiguous layer-1 window, which contains only the first-printed object's
+contact, so the mode refuses with `first layer covers N of M objects
+(by-object/sequential print?)` instead of leaving the other objects unprobed.
+
+The `<why>` strings, verbatim: `no [virtual_sdcard] configured`,
+`no print file loaded`, `no layer marker found — cannot establish layer-1
+boundary`, `gcode read failed mid-file: <error>`, `cannot read gcode file:
+<error>`, `virtual_sdcard status unreadable (<error>)`, `parse aborted
+(<error>)`, `first_layer module missing (re-run install.sh)`, `first layer
+covers N of M objects (by-object/sequential print?)`, plus any arc-ambiguity
+message from the parser.

@@ -61,6 +61,8 @@ Restart Klipper after adding it.
 
 ### Updating
 
+The registered update manager pulls the clone and restarts Klipper. It covers files that are already installed; if a release **adds** a shipped file, run `install.sh` once more so it can create the new symlink (this release adds `first_layer.py`). A manual `git pull` needs a Klipper **service** restart — `FIRMWARE_RESTART` re-runs startup in the same process and does not re-import changed Python modules.
+
 ```ini
 [update_manager maskmesh]
 type: git_repo
@@ -90,7 +92,7 @@ Remove `[include maskmesh/mask_mesh_settings.cfg]` after uninstalling. A Moonrak
     - `footprint` — Probes where the plastic actually lay on layer 1. Saves the most probes on bridges, overhangs, and tapered parts; only while printing a file.
     - `island-bbox` — One rectangle per connected blob of contact. Boxier coverage, useful mostly for diagnostics; can match stock on long diagonal parts.
     - `hybrid` — Probes where both rules agree. Fewest probes that never leave the slicer's shapes; matches `footprint` on cleanly annotated files.
-    If the first layer can't be read, the calibrate runs `polygon` instead and says why in the status line (`source=polygon (fallback: ...)`). Fallbacks only add probes, never drop them.
+    If the first layer can't be read, the fallback is mode-dependent and loud: `hybrid` runs `polygon` instead (a superset of hybrid's AND, so coverage can only grow), while `footprint`/`island-bbox` probe the **full grid** — their contact can lie outside the slicer's shapes (brim, raft), so polygon could drop cells those modes exist to probe. Prints sliced **by object** (sequential) are refused for derived modes: one layer-1 window only contains the first-printed object, so the mode falls back loudly instead of leaving the other objects unprobed.
 - Margin — cells near an object's edge get probed too; everything else is reconstructed from them:
   - `mask_margin_factor:` How wide that extra ring is, as a fraction of probe spacing. By default this value is `0.5`; raise it for more probes, lower it for fewer.
   - `mask_margin_cap:` The ring's ceiling, in millimeters. By default this value is `25.0`, so a coarse mesh doesn't probe far across empty bed.
@@ -108,7 +110,7 @@ klipper=fe4eb8659a known_good=True
 last calibrate: masked=True kept=8/49 source=polygon
 ```
 
-`kept=8/49` is how many cells were actually probed; the rest were reconstructed at the derived margin. `source=` is which object rule actually ran — a derived mode that fell back reports `source=polygon (fallback: ...)`, never the configured word. With a derived source the line also carries the contact-island count, e.g. `source=footprint islands=2`. A `— <reason>` suffix on that last line says why a calibrate reverted to the full grid.
+`kept=8/49` is how many cells were actually probed; the rest were reconstructed at the derived margin. `source=` is which object rule actually ran — a derived mode that fell back reports what ran, never the configured word, and no object rule at all reports `source=none`. With a derived source the line also carries the contact-island count, e.g. `source=footprint islands=2`. A `— <reason>` suffix on that last line says why a calibrate reverted to the full grid.
 
 ## Commands
 
@@ -122,8 +124,8 @@ last calibrate: masked=True kept=8/49 source=polygon
 
 * **The mask is on, but the calibrate ran the full grid.**
   Read the `— <reason>` suffix on the `last calibrate` line in `MASKMESH_STATUS`: e.g. `no object polygons available` (your slicer didn't emit `EXCLUDE_OBJECT_DEFINE` lines), or `calibrate ran non-adaptive (pass ADAPTIVE=1 to mask)`.
-* **A derived `object_source` keeps reporting `source=polygon (fallback: ...)`.**
-  The first layer could not be read from the print in progress, so the safe superset ran. `no print file loaded` means the calibrate ran outside a print (the file is only known mid-print); `cannot read` / a parse error names the file problem. `grep mask_mesh klippy.log` shows the run-detail line with segment and cell counts for whichever rule ran.
+* **A derived `object_source` reports `source=polygon (fallback: ...)` or probes the full grid.**
+  The first layer could not be read from the print in progress. `hybrid` keeps masking from the polygon source (a superset of its AND) and says why on the status line. `footprint`/`island-bbox` probe the full grid instead — their contact can lie outside the slicer's shapes, so the polygon subset is not a safe fallback. `no print file loaded` means the calibrate ran outside a print (the file is only known mid-print); `cannot read` / a parse error names the file problem; `covers N of M objects` means a **by-object** (sequential) slice, where one layer-1 window cannot see every object. `grep mask_mesh klippy.log` shows the run-detail line with segment and cell counts for whichever rule ran.
 * **Klipper config errors on startup.**
   Usually a seam mismatch, or a second plugin that renames `BED_MESH_CALIBRATE` (KAMP's `Adaptive_Meshing` does too; one rename per command is allowed, so uninstall KAMP first — the installer detects it in your include tree).
 * **Status shows `known_good=False`.**
