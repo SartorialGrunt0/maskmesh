@@ -70,7 +70,7 @@ def main(paths, margin="auto", mesh_min=(30, 30), mesh_max=(270, 270),
     hdr = (f"{'file':28} {'objs':4} {'stock-ad':>9} {'mask':>5}"
            f"   savings vs stock-adaptive")
     if object_source != "polygon":
-        hdr += f"  {'src':>5} {'savings':>8}"
+        hdr += f"  {'derived':>7} {'savings':>8}"
     print(hdr)
     for path in paths:
         objs = objects_from_gcode(path)
@@ -146,7 +146,7 @@ def _derived_column(path, gx, gy, polys, object_source, fixed=None):
             tag = f" (+margin x{1.5 ** grew:g})"
     boxes = " ".join(f"[{b[0]:.0f},{b[1]:.0f}-{b[2]:.0f},{b[3]:.0f}]"
                      for b in info["boxes"])
-    return (f"  {kept:>5} {100*(total-kept)/total:>7.1f}%" + tag +
+    return (f"  {kept:>7} {100*(total-kept)/total:>7.1f}%" + tag +
             f"\n{'':30}derived: islands={info['islands']} cells="
             f"{info['cells']} bboxes={boxes}"
             f"\n{'':30}guard: contact cells outside projection="
