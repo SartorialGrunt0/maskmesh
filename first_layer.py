@@ -35,11 +35,17 @@
 
 import bisect
 import math
+import time
 
 LAYER_MARKERS = (";LAYER_CHANGE", ";LAYER:")   # Orca/Prusa, Cura families
 FIRST_LAYER_END_EPS = 1e-9
 ARC_STEP = math.radians(15.0)   # <=15 deg chords: circle-bound safe
-TICK_WORK = 4000                # lines/segs between tick() callbacks
+TICK_WORK = 4000                # FALLBACK ceiling (lines/segs between
+                                # ticks) for frozen/simulated clocks —
+                                # see _pacer; no longer the primary law
+TICK_CHECK = 32                 # lines/segs between yield-budget checks
+TICK_BUDGET = 0.015             # max wall time between yields, seconds
+_clock = time.monotonic         # yield clock; tests monkeypatch this
 
 
 class FirstLayerError(Exception):
@@ -50,6 +56,36 @@ try:
     from . import mask_geometry as mg
 except ImportError:      # standalone import (tests, scripts/, no klippy pkg)
     import mask_geometry as mg
+
+
+def _pacer(tick):
+    """Wrap a zero-arg tick so yields are budgeted by WALL TIME.
+
+    The Trident incident (2026-12-07): a count (TICK_WORK) makes the
+    yield interval 'whatever N units take on the machine that happened
+    to be calibrated' — ~35 ms chunks on the Pi 5 became ~180 ms on the
+    printer host, and the MCU's lookahead drained between two yields
+    ('Timer too close'). The invariant is TIME, not work: the loop
+    calls step() every TICK_CHECK units; step yields once ~15 ms of
+    wall time have elapsed since the last yield. Heavy files take MORE
+    chunks, never bigger ones — host-invariant by construction.
+    TICK_WORK remains the count ceiling for frozen/simulated clocks
+    (offline rigs stub monotonic constant), so chunking never depends
+    on a working clock. tick() exceptions propagate unchanged (the
+    klippy caller's polygon-source fallback owns that policy)."""
+    if tick is None:
+        return None
+
+    state = [0, _clock()]          # units since last yield, ref time
+
+    def step():
+        state[0] += TICK_CHECK
+        if _clock() - state[1] < TICK_BUDGET and state[0] < TICK_WORK:
+            return
+        state[0] = 0
+        state[1] = _clock()
+        tick()
+    return step
 
 
 def _fields(tokens):
@@ -68,8 +104,9 @@ def _fields(tokens):
 def parse_first_layer(path, tick=None):
     """Extruding XY segments of layer 1 as (x0, y0, x1, y1) tuples.
 
-    tick: optional zero-arg callback every TICK_WORK lines (motion-safety
-    chunking — the klippy caller yields to the reactor between chunks).
+    tick: optional zero-arg callback, invoked by time-budgeted pacing
+    (motion-safety chunking — _pacer; the klippy caller yields to the
+    reactor between chunks).
 
     Raises FirstLayerError on unreadable files, files with no layer
     marker at all, and arcs whose geometry is ambiguous (R-without-IJ,
@@ -89,11 +126,12 @@ def parse_first_layer(path, tick=None):
     started = False          # layer-1 extrusion has begun
     define_seen = False      # first EXCLUDE_OBJECT_DEFINE gates purge
     n_lines = 0
+    tick = _pacer(tick)
     try:
         with f:
             for line in f:
                 n_lines += 1
-                if tick is not None and n_lines % TICK_WORK == 0:
+                if tick is not None and n_lines % TICK_CHECK == 0:
                     tick()
                 s = line.strip()
                 if not s:
@@ -273,8 +311,9 @@ def rasterize(segments, grid_xs, grid_ys, tick=None):
     xbounds = [bounds(xs, i) for i in range(len(xs))]
     ybounds = [bounds(ys, i) for i in range(len(ys))]
     cells = set()
+    tick = _pacer(tick)
     for k, (x0, y0, x1, y1) in enumerate(segments):
-        if tick is not None and k % TICK_WORK == 0:
+        if tick is not None and k % TICK_CHECK == 0:
             tick()
         bx0, bx1 = min(x0, x1), max(x0, x1)
         by0, by1 = min(y0, y1), max(y0, y1)
@@ -427,8 +466,9 @@ def _seg_buckets(segs, gx, gy, margin, tick=None):
     if len(gy) < 2 or gy[1] < gy[0]:
         gy = sorted(gy)
     buckets = {}
+    tick = _pacer(tick)
     for k, seg in enumerate(segs):
-        if tick is not None and k % TICK_WORK == 0:
+        if tick is not None and k % TICK_CHECK == 0:
             tick()
         bx0 = min(seg[0], seg[2]) - margin
         bx1 = max(seg[0], seg[2]) + margin

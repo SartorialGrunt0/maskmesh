@@ -975,10 +975,17 @@ def test_status_line_reports_source_and_islands(tmp_path):
 # reactor (MCU 'Timer too close' on the wbrim rig arm: ~475 ms of
 # synchronous Python mid-print), and ANY tick raise (pause during a
 # cancel) must fall back to the polygon source, never crash the
-# calibrate. TICK_WORK is shrunk so the small fixtures actually chunk.
+# calibrate. These fixtures finish far under the 15 ms budget, so only
+# the count fallback can drive them: TICK_WORK (the ceiling) AND
+# TICK_CHECK (the check granularity, must be <= TICK_WORK) are shrunk.
+
+def _force_chunking(monkeypatch, mm_mod):
+    monkeypatch.setattr(mm_mod.fl, 'TICK_WORK', 8)
+    monkeypatch.setattr(mm_mod.fl, 'TICK_CHECK', 4)
+
 
 def test_derived_path_yields_to_reactor(tmp_path, monkeypatch):
-    monkeypatch.setattr(mm_mod.fl, 'TICK_WORK', 8)
+    _force_chunking(monkeypatch, mm_mod)
     FakeReactor.pauses = 0
     mm, pm, _ = _run_source(tmp_path, 'footprint', _arch_gcode(tmp_path),
                             [ARCH_POLY])

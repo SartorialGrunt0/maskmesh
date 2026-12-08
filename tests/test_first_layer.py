@@ -503,3 +503,121 @@ def test_derived_masks_tick_exception_propagates(tmp_path):
         raise Boom()
     with pytest.raises(Boom):
         fl.derived_masks(gx, gy, segs, polys, 12.0, tick=tick)
+
+
+# --- time-budgeted yield pacing (Trident 'Timer too close', 2026-12-07) ---
+# TICK_WORK counted WORK units, which baked the yield interval of the
+# machine it was calibrated on into the code: ~35 ms chunks on the Pi 5,
+# ~180 ms on the Trident host — the MCU starved between two yields.
+# Law: a chunk is bounded by TICK_BUDGET seconds of WALL time on any
+# host — the clock is checked every TICK_CHECK units and the tick fires
+# when the budget expires; a heavy file takes MORE chunks, never bigger
+# ones. TICK_WORK survives as the count ceiling for frozen/simulated
+# clocks (offline rigs whose reactor stubs monotonic). Pacing laws that
+# survive unchanged: pacing never changes the result; tick exceptions
+# propagate (klippy-side polygon fallback).
+
+def _advancing_clock(step):
+    """Fake clock: every read returns a value and advances by `step` —
+    models `step` seconds of work occurring between two clock reads."""
+    t = [0.0]
+
+    def clock():
+        v = t[0]
+        t[0] = v + step
+        return v
+    return clock
+
+
+def test_time_budget_ticks_a_slow_host_the_count_missed(monkeypatch, tmp_path):
+    # 2000 lines: the old 4000-line count law yields ZERO ticks for this
+    # file however slow the host is. With a slow clock (4 ms between
+    # checks) the time budget must tick instead — the regression pin for
+    # 'count was calibrated on a faster machine'.
+    path = _chunky_gcode(tmp_path, lines=2000)
+    monkeypatch.setattr(fl, "TICK_CHECK", 4)
+    monkeypatch.setattr(fl, "_clock", _advancing_clock(0.004))
+    hits = []
+    got = fl.parse_first_layer(path, tick=lambda: hits.append(1))
+    assert got == fl.parse_first_layer(path)           # result unchanged
+    assert hits, "time budget never fired"
+    # 500 checks x 4 ms = 2.0 s of work / 15 ms budget ~= 125-133 yields
+    assert 100 < len(hits) < 160
+
+
+def test_budget_zero_yields_every_check(monkeypatch, tmp_path):
+    # Budget 0 = 'always over budget' -> one yield per check interval.
+    # Exact-count pin on the pacing granularity.
+    path = _chunky_gcode(tmp_path, lines=640)
+    monkeypatch.setattr(fl, "TICK_CHECK", 8)
+    monkeypatch.setattr(fl, "_clock", lambda: 0.0)
+    monkeypatch.setattr(fl, "TICK_BUDGET", 0.0)
+    hits = []
+    fl.parse_first_layer(path, tick=lambda: hits.append(1))
+    n_checks = (640 + 2) // 8
+    assert abs(len(hits) - n_checks) <= 1
+
+
+def test_frozen_clock_falls_back_to_count(monkeypatch, tmp_path):
+    # Offline rigs: reactor/monotonic stubbed constant -> the time budget
+    # can never fire; the count ceiling must still chunk the loops
+    # (rig determinism + 'TICK_WORK is the fallback' law).
+    path = _chunky_gcode(tmp_path, lines=2000)
+    monkeypatch.setattr(fl, "TICK_CHECK", 8)
+    monkeypatch.setattr(fl, "_clock", lambda: 0.0)
+    monkeypatch.setattr(fl, "TICK_WORK", 64)
+    hits = []
+    fl.parse_first_layer(path, tick=lambda: hits.append(1))
+    assert 20 <= len(hits) <= 40          # ~2000/64 count-driven yields
+
+
+def test_fast_clock_never_ticks_under_count(monkeypatch, tmp_path):
+    # A small file under the count ceiling on a real (fast) clock must
+    # NOT regress to per-unit ticking: budget not expired, count not
+    # reached -> zero yields.
+    path = _chunky_gcode(tmp_path, lines=300)
+    monkeypatch.setattr(fl, "TICK_CHECK", 8)
+    hits = []
+    fl.parse_first_layer(path, tick=lambda: hits.append(1))
+    assert len(hits) <= 1                 # only a k=0 pass, at most
+
+
+def _derived_setup(tmp_path):
+    segs = fl.parse_first_layer(_chunky_gcode(tmp_path, lines=12000))
+    gx = [50.0 * i for i in range(1, 7)]
+    gy = [50.0 * i for i in range(1, 7)]
+    polys = [[(0.0, 0.0), (350.0, 0.0), (350.0, 350.0), (0.0, 0.0)]]
+    return segs, gx, gy, polys
+
+
+def test_derived_masks_identical_across_pacing_regimes(monkeypatch, tmp_path):
+    # Cost-equivalence pins: every pacing regime — no tick, yield on
+    # every check, time-paced by a slow clock, count-fallback — must
+    # produce byte-identical masks and info.
+    segs, gx, gy, polys = _derived_setup(tmp_path)
+    regimens = {
+        "no-tick": {},
+        "budget-0": {"TICK_CHECK": 8, "_clock": lambda: 0.0,
+                     "TICK_BUDGET": 0.0},
+        "time-paced": {"TICK_CHECK": 8, "_clock": _advancing_clock(0.0002)},
+        "count-fallback": {"TICK_CHECK": 8, "_clock": lambda: 0.0,
+                           "TICK_WORK": 64},
+    }
+    ref_fp, ref_hy, ref_info = fl.derived_masks(gx, gy, segs, polys, 12.0)
+    for name, patches in regimens.items():
+        with monkeypatch.context() as m:
+            for attr, val in patches.items():
+                m.setattr(fl, attr, val)
+            fp, hy, info = fl.derived_masks(gx, gy, segs, polys, 12.0,
+                                           tick=lambda: None)
+        assert fp == ref_fp, name
+        assert hy == ref_hy, name
+        assert (info["cells"], info["islands"]) == \
+            (ref_info["cells"], ref_info["islands"]), name
+
+
+def test_module_clock_hooks_are_monotonic():
+    # The pacing clock must be real wall time by default (importable
+    # without klippy; tests monkeypatch fl._clock, nothing else).
+    import time as _t
+    assert fl._clock is _t.monotonic
