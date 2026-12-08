@@ -128,6 +128,8 @@ last calibrate: masked=True kept=8/49 source=polygon
   Usually a seam mismatch, or a second plugin that renames `BED_MESH_CALIBRATE` (KAMP's `Adaptive_Meshing` does too; one rename per command is allowed, so uninstall KAMP first — the installer detects it in your include tree).
 * **Status shows `known_good=False`.**
   That Klipper revision isn't in the pinned test set. The mask still runs, but a warranty line is logged and the coverage claim doesn't apply.
+* **The mask ran, but the print (or the heightmap) behaves like an older, different mesh.**
+  Look for a `BED_MESH_PROFILE LOAD=...` line running *after* your calibrate call, typically in a start macro. Stock Klipper saves an adaptive calibrate — masked or not — only as a session-scoped `adaptive-…` profile and never writes `default`, so loading any stored profile afterwards silently discards the calibrate you just paid for. The same `LOAD` line is a harmless no-op after a *plain* calibrate, which is how such lines survive in old macros. Comment it out (or keep it ahead of the calibrate); loading before a calibrate is always safe.
 
 ## Appendix
 
