@@ -61,12 +61,6 @@ Restart Klipper after adding it.
 
 ### Updating
 
-```bash
-cd maskmesh && git pull   # then restart Klipper (FIRMWARE_RESTART)
-```
-
-Installing with `moonraker.conf` present registers this automatically (the section lands in `maskmesh-update.cfg`, one include line joins `moonraker.conf`); it is equivalent to adding it yourself and restarting Moonraker:
-
 ```ini
 [update_manager maskmesh]
 type: git_repo
@@ -75,8 +69,6 @@ origin: https://github.com/SartorialGrunt0/maskmesh.git
 primary_branch: main
 managed_services: klipper
 ```
-
-The extras are symlinked into Klipper from the clone, so the update manager's pull + Klipper restart is the whole deploy — nothing to re-run afterward. Full behavior: [docs/installation.md](docs/installation.md#updating-via-moonrakers-update-manager).
 
 ### Uninstalling
 
