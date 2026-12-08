@@ -20,6 +20,7 @@
 import inspect
 import json
 import logging
+import math
 
 try:
     from . import mask_geometry as mg
@@ -29,7 +30,13 @@ except ImportError:      # standalone import (unit tests run outside klippy)
 try:
     from . import first_layer as fl
 except ImportError:
-    import first_layer as fl
+    try:
+        import first_layer as fl
+    except ImportError:
+        # A stale install (clone pulled, symlinks not re-created) must not
+        # take Klipper down at startup: derived sources report the reason
+        # and route through the fallback policy in _apply_mask.
+        fl = None
 
 KNOWN_GOOD = ("fe4eb865", "29d4ec2")
 
@@ -132,8 +139,10 @@ class MaskMesh:
                 'kept': run['kept'],
                 'total': run['total'],
                 # the source the LAST calibrate actually used (a derived
-                # mode that fell back reports 'polygon', not the config)
-                'source': run.get('source', self.object_source)}
+                # mode that fell back reports what RAN, never the config;
+                # no object rule at all = 'none')
+                'source': run.get('source', 'none'),
+                'source_note': run.get('source_note')}
 
     def cmd_MASKMESH_SET(self, gcmd):
         raw = gcmd.get('POLYGONS', '[]')
@@ -149,6 +158,15 @@ class MaskMesh:
                                and len(p) >= 2 for p in ring)):
                 raise gcmd.error("mask_mesh: polygon %d is not a ring of"
                                  " >=3 [x, y] points" % i)
+            # coordinates must be finite numbers: a string slips through
+            # the shape check and then TypeErrors inside geometry while a
+            # calibrate is running (caught by review, 2026-12-08)
+            for p in ring:
+                if not all(isinstance(v, (int, float))
+                           and not isinstance(v, bool)
+                           and math.isfinite(v) for v in p[:2]):
+                    raise gcmd.error("mask_mesh: polygon %d has a non-numeric"
+                                     " coordinate" % i)
         self._polygons = polys
 
     def cmd_MASKMESH_STATUS(self, gcmd):
@@ -170,7 +188,7 @@ class MaskMesh:
                bool(ver) and any(str(ver).startswith(h)
                                 for h in KNOWN_GOOD),
                run['masked'], run['kept'], run['total'],
-               run.get('source', self.object_source),
+               run.get('source', 'none'),
                "" if run.get('islands') is None
                else " islands=%d" % run['islands'],
                "" if not run.get('source_note')
@@ -334,7 +352,8 @@ class MaskMesh:
         # and the <3-cell row contradicted its own 'full grid probed'
         # reason); a disabled run derives no margin.
         self._last_run = {'masked': False, 'kept': total if kept is None
-                          else kept, 'total': total, 'reason': reason}
+                          else kept, 'total': total, 'reason': reason,
+                          'source': 'none'}
         self._last_margin = None
         self._respond(reason + " — masking disabled")
 
@@ -367,14 +386,17 @@ class MaskMesh:
         """Layer-1 contact segments from the file under print
         (virtual_sdcard's status file_path). The calibrate runs from the
         print-start macro while the file sits on disk, and the parser
-        stops at end-of-layer-1 (~1-2k lines of a 32 MB slice — spike
-        measured, plan §Task 1.2). Any failure returns (None, reason):
-        the caller falls back to the polygon source, which probes a
-        SUPERSET of every derived set — fallback can never silently
-        lose coverage."""
+        stops at end-of-layer-1. Any failure returns
+        (None, reason, starts): the caller applies the fallback policy
+        (hybrid -> polygon, a superset of its AND; footprint/island-bbox
+        -> full grid, because polygon can DROP out-of-projection
+        contact those modes exist to probe)."""
+        if fl is None:
+            return (None, "first_layer module missing (re-run install.sh)",
+                    frozenset())
         vsd = self.printer.lookup_object('virtual_sdcard', None)
         if vsd is None:
-            return None, "no [virtual_sdcard] configured"
+            return None, "no [virtual_sdcard] configured", frozenset()
         try:
             # klippy's Printer.get_reactor is a METHOD (klippy.py:43):
             # getattr(printer,'get_reactor') is the bound function and
@@ -383,18 +405,19 @@ class MaskMesh:
             when = self.printer.get_reactor().monotonic()
             path = vsd.get_status(when).get('file_path')
         except Exception as exc:            # status surface moved
-            return None, "virtual_sdcard status unreadable (%s)" % exc
+            return (None, "virtual_sdcard status unreadable (%s)" % exc,
+                    frozenset())
         if not path:
-            return None, "no print file loaded"
+            return None, "no print file loaded", frozenset()
+        stats = {}
         try:
-            return fl.parse_first_layer(str(path),
-                                        tick=self._yield_tick()), None
+            segs = fl.parse_first_layer(str(path),
+                                        tick=self._yield_tick(), stats=stats)
+            return segs, None, stats.get("starts") or frozenset()
         except fl.FirstLayerError as exc:
-            return None, str(exc)
-        except OSError as exc:
-            return None, "cannot read %s (%s)" % (path, exc.strerror or exc)
+            return None, str(exc), frozenset()
         except Exception as exc:      # e.g. reactor pause during cancel
-            return None, "parse aborted (%s)" % exc
+            return None, "parse aborted (%s)" % exc, frozenset()
 
     def _apply_mask(self, pm):
         # live state takes precedence; MASKMESH_SET polygons are
@@ -459,33 +482,56 @@ class MaskMesh:
             self._disable("all polygons outside the mesh area (stale"
                           " defines or bad coords?)", total=len(base))
             return
-        source = self.object_source
+        configured_source = self.object_source
+        source = configured_source
         source_note = None
         islands_n = None
         fp_mem = segs = None
+        poly_mem = None
+        fallback_reason = None
         derived_detail = None
         if source != 'polygon':
-            segs, why = self._layer1_segments()
+            segs, why, starts = self._layer1_segments()
+            if segs is not None:
+                n_objs = len(polys)
+                if n_objs > 1 and 0 < len(starts) < n_objs:
+                    # Sequential ("by object") print: one contiguous
+                    # layer-1 region holds only the first-printed
+                    # object's contact (measured: a real 3-object
+                    # by-object slice yields 3/49 kept, islands=1, while
+                    # its by-layer twin yields 12 across 3 islands).
+                    # Objects 2..N would be silently unprobed — refuse
+                    # derived masking loudly instead.
+                    segs = None
+                    why = ("first layer covers %d of %d objects"
+                           " (by-object/sequential print?)"
+                           % (len(starts), n_objs))
             if segs is None:
-                # fail-safe direction (plan law): the polygon set is a
-                # superset of every derived set, so falling back can
-                # only ADD coverage — and it says so in log, console
-                # echo and MASKMESH_STATUS, never silently
-                self._respond("object_source '%s': first layer unavailable"
-                              " (%s) — polygon source used" % (source, why))
-                source_note = "fallback: %s" % why
-                source = 'polygon'
+                source, fallback_reason = self._derivation_failure(
+                    configured_source, why, len(base))
+                if source is None:
+                    return
+                source_note = "fallback: %s" % fallback_reason
         membership = path = None
         for _ in range(3):
             if source == 'polygon':
-                membership = mg.build_membership(xs, ys, polys, margin)
-                forced = mg.ensure_min_coverage(membership, xs, ys,
-                                                polys, margin)
+                try:
+                    step = (fl.pacer(self._yield_tick())
+                            if fl is not None else None)
+                    membership = mg.build_membership(xs, ys, polys, margin,
+                                                     tick=step)
+                    forced = mg.ensure_min_coverage(membership, xs, ys,
+                                                    polys, margin, tick=step)
+                except Exception as exc:   # pause/cancel during the pass
+                    self._disable("mask membership aborted (%s) — full grid"
+                                  " probed" % exc, total=len(base))
+                    return
                 if forced:
                     self._respond("min-coverage: %d nearest cell(s) kept"
                                   " for object(s) between lattice points"
                                   % len(forced))
             else:
+                assert fl is not None   # _layer1_segments returned None otherwise
                 # ONE truth table with the corpus instrument, shared
                 # through first_layer.derived_masks; margin dilates BOTH
                 # terms (Q3 ruling 2026-12-04 — polygon-only dilation
@@ -497,14 +543,25 @@ class MaskMesh:
                     fp_mem, hy_mem, dinfo = fl.derived_masks(
                         xs, ys, segs, polys, margin, tick=self._yield_tick())
                 except Exception as exc:   # incl. pause-during-cancel
-                    self._respond("object_source '%s': derived masks"
-                                  " failed (%s) - polygon source used"
-                                  % (source, exc))
-                    source_note = "fallback: derived masks failed: %s" % exc
-                    source = 'polygon'
-                    continue
+                    note = "derived masks failed (%s)" % exc
+                    if configured_source == 'hybrid':
+                        # polygon is a superset of hybrid's AND — safe
+                        self._respond("object_source 'hybrid': %s -"
+                                      " polygon source used" % note)
+                        source = 'polygon'
+                        source_note = "fallback: %s" % note
+                        fallback_reason = source_note
+                        fp_mem = poly_mem = islands_n = None
+                        derived_detail = None
+                        path = None
+                        continue
+                    self._disable("object_source '%s': %s — full grid probed"
+                                  % (configured_source, note),
+                                  total=len(base))
+                    return
                 membership = {"footprint": fp_mem, "hybrid": hy_mem,
                               "island-bbox": dinfo["bbox_mem"]}[source]
+                poly_mem = dinfo.get("poly_mem")
                 islands_n = dinfo["islands"]
                 derived_detail = (" segs=%d cells=%d islands=%d"
                                   " outside=%d" % (len(segs or []),
@@ -521,20 +578,30 @@ class MaskMesh:
             # update_probe_points(min_points=3) would fail the whole
             # calibrate with a config error — degrade to full grid,
             # loudly, instead
+            if fallback_reason is not None:
+                self._disable("object_source '%s': %s — full grid probed,"
+                              " every cell measured"
+                              % (configured_source, fallback_reason),
+                              total=len(base))
+                return
             self._disable("mask selected %d cells (<3) after margin growth —"
                           " full grid probed, every cell measured" % len(path or []),
                           total=len(base))
             self._stamp_source(source, islands_n, source_note)
             return
-        if fp_mem is not None:
+        if fp_mem is not None and source != 'polygon':
             # containment evidence (Q1): how much first-layer contact
             # the polygons do NOT vouch for, and what this mode does
             # about it — the brim question made visible, never decided
             # silently. hybrid's AND trims; footprint/island-bbox keep.
-            # (fp_mem is exactly the "derived source actually ran" gate:
-            # a fallback resets source to polygon before the loop, so
-            # this block cannot fire on the polygon path.)
-            poly_mem = mg.build_membership(xs, ys, polys, margin)
+            # (fp_mem is the "derived source actually ran" gate; the
+            # source check is belt-and-braces — an in-loop fallback
+            # clears it too.)
+            if poly_mem is None:
+                poly_mem = mg.build_membership(
+                    xs, ys, polys, margin,
+                    tick=fl.pacer(self._yield_tick()) if fl is not None
+                    else None)
             outside = sorted((xs[c], ys[r])
                              for r in range(len(ys)) for c in range(len(xs))
                              if fp_mem[r][c] and not poly_mem[r][c])
@@ -594,6 +661,29 @@ class MaskMesh:
                         derived_detail or "",
                         " ".join("%.1f,%.1f" % (p[0], p[1])
                                  for p in plan['path'])))
+
+    def _derivation_failure(self, configured, why, total):
+        """Fallback policy for a derived source that could not run.
+
+        hybrid -> polygon: hybrid is footprint AND polygon, so polygon
+        is a SUPERSET of it and the fallback can only ADD coverage.
+        footprint / island-bbox -> FULL GRID: their contact can lie
+        OUTSIDE the projection polygons (brim/raft), so falling back to
+        polygon would silently probe FEWER cells than the configured
+        mode — the fail-loud law forbids that.
+
+        Returns (source, note); source is None when masking was disabled
+        (stock probes the full grid).
+        """
+        if configured == 'hybrid':
+            self._respond("object_source 'hybrid': first layer unavailable"
+                          " (%s) — polygon source used (superset of hybrid)"
+                          % why)
+            return 'polygon', why
+        self._disable("object_source '%s': %s — full grid probed"
+                      " (polygon could drop contact this mode keeps)"
+                      % (configured, why), total=total)
+        return None, None
 
     def _stamp_source(self, source, islands_n, source_note):
         # every post-resolution outcome says which source RAN — the
