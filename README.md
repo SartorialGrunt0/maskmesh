@@ -31,6 +31,20 @@ MaskMesh is a Klipper plugin that probes only the points **within your object's 
 | margin | `adaptive_margin`, default 0 | derived: `min(0.5 × probe spacing, 25 mm)` per calibrate |
 | mesh handed downstream | rectangular grid | **the same** grid, with unprobed cells reconstructed from neighbors |
 
+### Savings vs full bed mesh
+
+| Object shape | stock `ADAPTIVE=1` | mask_mesh `polygon` | mask_mesh `hybrid` |
+|---|---|---|---|
+| Objects with large overhangs | 51% | 51% | 22% |
+| Objects with large overhangs and a brim | 51% | 51% | 33% |
+| Objects with small footprint but large silhouette | 33% | 24% | 8% |
+| Large curvy (S-shape) object | 86% | 78% | 71% |
+| Small object on each corner of the bed | 86% | 37% | 24% |
+| Wide rectangle | 31% | 31% | 31% |
+| 45-degree rectangle | 51% | 22% | 22% |
+
+Percentages are based on test objects on a 7x7 mesh grid. Results will vary by geometry and bed mesh configuration.
+
 ## Install
 
 ### Prerequisites
