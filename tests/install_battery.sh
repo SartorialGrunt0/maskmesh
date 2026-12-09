@@ -33,6 +33,10 @@ ck "S1 printer.cfg untouched" "[[ '$md5a' == \$(md5sum '$R/s1/printer_data/confi
 ck "S1 prints NEXT STEP" "grep -q 'NEXT STEP' '$R/s1.log'"
 ck "S1 names the include line" "grep -qF '[include maskmesh/mask_mesh_settings.cfg]' '$R/s1.log'"
 ck "S1 no backup file" "! ls '$R/s1/printer_data/config/'*.maskmesh-bak* >/dev/null 2>&1"
+ck "S1 first_layer extra installed" "[[ -f '$R/s1/klipper/klippy/extras/first_layer.py' ]]"
+# object_source must ship INACTIVE: a commented line keeps default
+# 'polygon' = byte-identical behavior (dark-ship law, plan Phase 1)
+ck "S1 shipped object_source line commented" "grep -qE '^#[[:space:]]*object_source' '$R/s1/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
 
 # ---- S2: idempotent upgrade, still zero printer.cfg writes
 "$REPO/install.sh" --klipper-dir "$R/s1/klipper" --config-dir "$R/s1/printer_data/config" >>"$R/s1.log" 2>&1; rc=$?
@@ -49,7 +53,7 @@ ck "S3 install ok" "[[ $rc -eq 0 ]]"
 ck "S3 uninstall ok" "[[ $rc -eq 0 ]]"
 md5b=$(md5sum "$R/s3/printer_data/config/printer.cfg" | cut -d' ' -f1)
 ck "S3 byte-identical uninstall" "[[ '$md5a' == '$md5b' ]]"
-ck "S3 both extras removed" "[[ ! -f '$R/s3/klipper/klippy/extras/mask_mesh.py' && ! -f '$R/s3/klipper/klippy/extras/mask_geometry.py' ]]"
+ck "S3 both extras removed" "[[ ! -f '$R/s3/klipper/klippy/extras/mask_mesh.py' && ! -f '$R/s3/klipper/klippy/extras/mask_geometry.py' && ! -f '$R/s3/klipper/klippy/extras/first_layer.py' ]]"
 ck "S3 mode preserved" "[[ \$(stat -c %a '$R/s3/printer_data/config/printer.cfg') == 644 ]]"
 ck "S3 no include note when include absent" "! grep -q 'still included' '$R/s3.log'"
 
@@ -160,8 +164,14 @@ ck "S11 aborts" "[[ $rc -ne 0 ]]"
 ck "S11 cfg untouched, no backup" "[[ '$md5a' == \$(md5sum '$R/s11/printer_data/config/printer.cfg' | cut -d' ' -f1) ]] && ! ls '$R/s11/printer_data/config/'*.maskmesh-bak* >/dev/null 2>&1"
 ck "S11 no extras written" "[[ ! -f '$R/s11/klipper/klippy/extras/mask_mesh.py' ]]"
 
-# ---- S12: git tree untouched by installer syntax check
-cd "$REPO" && ck "S12 no dirty pyc" "! git status --porcelain | grep -q pycache"
+# ---- S12: installer writes no bytecode. The old check used `git status`
+# for pycache, but __pycache__/*.pyc are gitignored — it could not fail.
+# Check the FILESYSTEM after a real install instead.
+mkroot s12
+printf '[printer]\n[bed_mesh]\n[exclude_object]\n' > "$R/s12/printer_data/config/printer.cfg"
+"$REPO/install.sh" --klipper-dir "$R/s12/klipper" --config-dir "$R/s12/printer_data/config" >"$R/s12.log" 2>&1; rc=$?
+ck "S12 install ok" "[[ $rc -eq 0 ]]"
+ck "S12 no bytecode written by installer" "! find '$R/s12/klipper' '$R/s12/printer_data' \( -name '*.pyc' -o -name '__pycache__' \) | grep -q ."
 
 # ---- S13: root guard refuses uid 0 BEFORE ANY write (id shim, not real sudo)
 mkdir -p "$R/shim"
@@ -214,6 +224,14 @@ ck "S15 install ok" "[[ $rc -eq 0 ]]"
 ck "S15 no ADAPTIVE injection" "! grep -q \"'ADAPTIVE' not in params\" '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
 ck "S15 raise gated on ADAPTIVE" "grep -qF \"'ADAPTIVE' in params and params['ADAPTIVE']|int != 0\" '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
 ck "S15 still captures polygons" "grep -q 'MASKMESH_SET POLYGONS' '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
+# Position, not indentation alone: MASKMESH_SET must sit BETWEEN the
+# outer ADAPTIVE if and its endif (the old indent-only grep passed for
+# the ungated form too).
+S15CFG="$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg"
+s15_if=$(grep -nF "  {% if 'ADAPTIVE' in params" "$S15CFG" | head -1 | cut -d: -f1 || true)
+s15_ms=$(grep -nF "    MASKMESH_SET" "$S15CFG" | head -1 | cut -d: -f1 || true)
+s15_end=$(awk '/^  \{% endif %\}$/{print NR; exit}' "$S15CFG")
+ck "S15 staging gated on ADAPTIVE" "[[ -n '$s15_if' && -n '$s15_ms' && -n '$s15_end' && '$s15_if' -lt '$s15_ms' && '$s15_ms' -lt '$s15_end' ]]"
 ck "S15 forward line exists" "grep -q '^[[:space:]]*_BED_MESH_CALIBRATE' '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
 ck "S15 forward line injects nothing" "! grep '^[[:space:]]*_BED_MESH_CALIBRATE' '$R/s15/printer_data/config/maskmesh/mask_mesh_settings.cfg' | grep -q ADAPTIVE"
 
@@ -231,7 +249,57 @@ chmod 755 "$R/s17/printer_data/config"
 ck "S17 uninstall exits 0 despite read-only dir" "[[ $rc -eq 0 ]]"
 ck "S17 warns backup failed" "grep -q 'could not back up' '$R/s17-un.log'"
 ck "S17 tuned settings file kept (fail closed)" "grep -q 'mask_margin: 7.0' '$R/s17/printer_data/config/maskmesh/mask_mesh_settings.cfg'"
-ck "S17 extras still removed" "[[ ! -f '$R/s17/klipper/klippy/extras/mask_mesh.py' ]] && [[ ! -f '$R/s17/klipper/klippy/extras/mask_geometry.py' ]]"
+ck "S17 extras still removed" "[[ ! -f '$R/s17/klipper/klippy/extras/mask_mesh.py' ]] && [[ ! -f '$R/s17/klipper/klippy/extras/mask_geometry.py' ]] && [[ ! -f '$R/s17/klipper/klippy/extras/first_layer.py' ]]"
+
+# ---- S18: extras are symlinks into the checkout — that symlink is what
+# makes a Moonraker update-manager pull + klipper restart the whole
+# deploy (Moonraker never executes repo install scripts). Pins: install
+# over legacy copies converts them, links resolve into THIS checkout,
+# re-install stays idempotent, uninstall removes the links, and the
+# settings file is NOT linked (it stays user-owned and copy-managed).
+mkroot s18
+printf '[printer]\n[bed_mesh]\n[exclude_object]\n' > "$R/s18/printer_data/config/printer.cfg"
+cp "$REPO/klippy/mask_mesh.py" "$R/s18/klipper/klippy/extras/mask_mesh.py"
+cp "$REPO/mask_geometry.py" "$R/s18/klipper/klippy/extras/mask_geometry.py"
+cp "$REPO/first_layer.py" "$R/s18/klipper/klippy/extras/first_layer.py"
+"$REPO/install.sh" --klipper-dir "$R/s18/klipper" --config-dir "$R/s18/printer_data/config" >"$R/s18.log" 2>&1; rc=$?
+ck "S18 install over legacy copies ok" "[[ $rc -eq 0 ]]"
+ck "S18 legacy copies became symlinks" "[[ -L '$R/s18/klipper/klippy/extras/mask_mesh.py' && -L '$R/s18/klipper/klippy/extras/mask_geometry.py' && -L '$R/s18/klipper/klippy/extras/first_layer.py' ]]"
+ck "S18 link resolves into this checkout" "[[ \$(readlink -f '$R/s18/klipper/klippy/extras/mask_mesh.py') == \$(readlink -f '$REPO/klippy/mask_mesh.py') ]]"
+ck "S18 settings cfg stays a real file" "[[ -f '$R/s18/printer_data/config/maskmesh/mask_mesh_settings.cfg' && ! -L '$R/s18/printer_data/config/maskmesh/mask_mesh_settings.cfg' ]]"
+"$REPO/install.sh" --klipper-dir "$R/s18/klipper" --config-dir "$R/s18/printer_data/config" >>"$R/s18.log" 2>&1; rc=$?
+ck "S18 re-install idempotent (still a link)" "[[ $rc -eq 0 ]] && [[ -L '$R/s18/klipper/klippy/extras/mask_mesh.py' ]]"
+"$REPO/install.sh" uninstall --klipper-dir "$R/s18/klipper" --config-dir "$R/s18/printer_data/config" >"$R/s18-un.log" 2>&1; rc=$?
+ck "S18 uninstall removes the links" "[[ $rc -eq 0 ]] && [[ ! -e '$R/s18/klipper/klippy/extras/mask_mesh.py' && ! -e '$R/s18/klipper/klippy/extras/mask_geometry.py' && ! -e '$R/s18/klipper/klippy/extras/first_layer.py' ]]"
+
+# ---- S19: with moonraker.conf present, install registers the update
+# manager the KWC way — our own maskmesh-update.cfg plus exactly ONE
+# include line (moonraker.conf otherwise read-only input); re-run is
+# idempotent; uninstall leaves moonraker.conf byte-identical to before;
+# and a section the user manages inline is left alone, not duplicated.
+mkroot s19
+printf '[printer]\n[bed_mesh]\n[exclude_object]\n' > "$R/s19/printer_data/config/printer.cfg"
+printf '[server]\n[update_manager]\nchannel: dev\n' > "$R/s19/printer_data/config/moonraker.conf"
+md5m=$(md5sum "$R/s19/printer_data/config/moonraker.conf" | cut -d' ' -f1)
+"$REPO/install.sh" --klipper-dir "$R/s19/klipper" --config-dir "$R/s19/printer_data/config" >"$R/s19.log" 2>&1; rc=$?
+ck "S19 install ok" "[[ $rc -eq 0 ]]"
+ck "S19 registration file written" "[[ -f '$R/s19/printer_data/config/maskmesh-update.cfg' ]] && grep -q '^\[update_manager maskmesh\]' '$R/s19/printer_data/config/maskmesh-update.cfg'"
+ck "S19 section points at this checkout" "grep -qF 'path: $REPO' '$R/s19/printer_data/config/maskmesh-update.cfg' && grep -q 'origin: http' '$R/s19/printer_data/config/maskmesh-update.cfg' && grep -q 'managed_services: klipper' '$R/s19/printer_data/config/maskmesh-update.cfg' && grep -q '^primary_branch: ' '$R/s19/printer_data/config/maskmesh-update.cfg'"
+ck "S19 exactly one include line" "[[ \$(grep -c 'maskmesh-update.cfg' '$R/s19/printer_data/config/moonraker.conf') == 1 ]]"
+"$REPO/install.sh" --klipper-dir "$R/s19/klipper" --config-dir "$R/s19/printer_data/config" >>"$R/s19.log" 2>&1; rc=$?
+ck "S19 re-run idempotent (still one line, rc 0)" "[[ $rc -eq 0 ]] && [[ \$(grep -c 'maskmesh-update.cfg' '$R/s19/printer_data/config/moonraker.conf') == 1 ]]"
+"$REPO/install.sh" uninstall --klipper-dir "$R/s19/klipper" --config-dir "$R/s19/printer_data/config" >"$R/s19-un.log" 2>&1; rc=$?
+ck "S19 uninstall ok" "[[ $rc -eq 0 ]]"
+ck "S19 registration file removed" "[[ ! -e '$R/s19/printer_data/config/maskmesh-update.cfg' ]]"
+ck "S19 moonraker.conf byte-identical after uninstall" "[[ '$md5m' == \$(md5sum '$R/s19/printer_data/config/moonraker.conf' | cut -d' ' -f1) ]]"
+mkroot s19b
+printf '[printer]\n[bed_mesh]\n[exclude_object]\n' > "$R/s19b/printer_data/config/printer.cfg"
+printf '[server]\n[update_manager maskmesh]\ntype: git_repo\npath: /home/x/maskmesh\norigin: https://example.invalid/maskmesh.git\n' > "$R/s19b/printer_data/config/moonraker.conf"
+md5mb=$(md5sum "$R/s19b/printer_data/config/moonraker.conf" | cut -d' ' -f1)
+"$REPO/install.sh" --klipper-dir "$R/s19b/klipper" --config-dir "$R/s19b/printer_data/config" >"$R/s19b.log" 2>&1; rc=$?
+ck "S19b self-managed install ok, left alone" "[[ $rc -eq 0 ]] && grep -q 'leaving your registration alone' '$R/s19b.log'"
+ck "S19b no duplicate file or include line" "[[ ! -e '$R/s19b/printer_data/config/maskmesh-update.cfg' ]] && ! grep -q 'maskmesh-update.cfg' '$R/s19b/printer_data/config/moonraker.conf'"
+ck "S19b moonraker.conf untouched" "[[ '$md5mb' == \$(md5sum '$R/s19b/printer_data/config/moonraker.conf' | cut -d' ' -f1) ]]"
 
 echo "-----"
 echo "PASS=$PASS FAIL=$FAIL"

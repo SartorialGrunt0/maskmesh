@@ -37,12 +37,14 @@ class _Err(Exception):
 class FakePrinter:
     config_error = _Err
 
-    def __init__(self, bed_mesh=None, exclude=None):
+    def __init__(self, bed_mesh=None, exclude=None, vsd=None):
         self.objects = {'gcode': FakeGcode()}
         if bed_mesh is not None:
             self.objects['bed_mesh'] = bed_mesh
         if exclude is not None:
             self.objects['exclude_object'] = exclude
+        if vsd is not None:
+            self.objects['virtual_sdcard'] = vsd
         self.handlers = {}
 
     def lookup_object(self, name, default=None):
@@ -54,17 +56,50 @@ class FakePrinter:
     def register_event_handler(self, ev, cb):
         self.handlers[ev] = cb
 
+    def get_reactor(self):
+        # mirrors klippy.py:43 — a METHOD returning a reactor object,
+        # so product code that misuses it (getattr without calling)
+        # fails here exactly as it fails on the printer
+        return FakeReactor()
+
+
+class FakeReactor:
+    pauses = 0                     # class-level: get_reactor() is fresh per call
+
+    NOW = 0.0                      # mirrors Reactor.NOW (member-kind law)
+
+    def monotonic(self):
+        return 0.0
+
+    def pause(self, waketime):
+        FakeReactor.pauses += 1
+
 
 class FakeGcode:
+    def __init__(self):
+        self.msgs = []
+
     def register_command(self, name, cb, desc=None):
         pass
 
     def respond_info(self, msg):
-        pass
+        self.msgs.append(msg)
+
+
+class FakeVsd:
+    """virtual_sdcard surface mask_mesh reads: the status file_path key
+    (klipper's own get_status shape)."""
+
+    def __init__(self, file_path=None):
+        self.file_path = file_path
+
+    def get_status(self, eventtime=None):
+        return {"file_path": self.file_path}
 
 
 class FakeGcmd(dict):
-    """Klipper's extended-params gcmd surface, minimally."""
+    """Klipper's extended-params gcmd surface, minimally (respond_info
+    captures for status-line pins)."""
 
     def get(self, key, default=None):
         return dict.get(self, key, default)
@@ -198,6 +233,17 @@ class FakeConfig:
     def getfloat(self, key, default, **kw):
         return self.options.get(key, default)
 
+    def getchoice(self, key, choices, default=None, **kw):
+        # klipper contract: unknown value = config error; absent = default
+        if key not in self.options:
+            return default
+        val = self.options[key]
+        if val not in choices:
+            raise self.printer.config_error(
+                "Option '%s' in section 'mask_mesh' is not a valid choice"
+                % key)
+        return val
+
 
 XS = [50.0, 100.0, 150.0, 200.0]
 YS = XS
@@ -205,12 +251,14 @@ YS = XS
 
 def make(enabled=True, zref_mode=ZREF_DISABLED, zero_ref_pos=None,
          is_round=False, adaptive_ok=True, exclude=None, options=None,
-         v13=False):
+         v13=False, gcode_file=None):
     pm = FakeProbeManager(XS, YS, zref_mode=zref_mode,
                           zero_ref_pos=zero_ref_pos, is_round=is_round)
     cls = FakeBedMeshV13 if v13 else FakeBedMesh
     bmc = cls(pm, adaptive_ok=adaptive_ok)
-    printer = FakePrinter(bed_mesh=FakeWrap(bmc), exclude=exclude)
+    printer = FakePrinter(bed_mesh=FakeWrap(bmc), exclude=exclude,
+                          vsd=FakeVsd(gcode_file or None)
+                          if gcode_file is not None else None)
     bmc._printer = printer   # stock-shape fakes see the printer too
     # klippy reality: ProbePointsHelper stores the BOUND finalize cb
     pm.probe_helper.finalize_callback = bmc.probe_finalize  # pyright: ignore[reportAttributeAccessIssue]
@@ -350,8 +398,8 @@ def test_round_bed_disables_masking_loudly(caplog):
 
 
 def test_disable_reasons_surface_in_status():
-    # every full-grid fallback must answer "why was nothing masked?"
-    # through MASKMESH_STATUS, not just the log
+    # every unmasked (native adaptive bbox) fallback must answer "why was
+    # nothing masked?" through MASKMESH_STATUS, not just the log
     def status_text(mm):
         g = FakeGcmd()
         mm.cmd_MASKMESH_STATUS(g)
@@ -474,7 +522,7 @@ def test_status_reports_last_completed_calibrate():
     assert st['total'] == len(pm.base)
 
 
-def test_full_grid_passthrough_when_all_kept():
+def test_kept_every_cell_passthrough():
     big = json.dumps([[[-100.0, -100.0], [500.0, -100.0],
                        [500.0, 500.0], [-100.0, 500.0], [-100.0, -100.0]]])
     mm, pm, bmc = make()
@@ -484,7 +532,7 @@ def test_full_grid_passthrough_when_all_kept():
     pm.probe_helper.points = stock
     mm._apply_mask(pm)
     assert pm.probe_helper.points == stock       # untouched
-    # fail-loud law: EVERY full-grid outcome explains itself in status
+    # fail-loud law: EVERY unmasked outcome explains itself in status
     run = mm._last_run
     assert run and not run['masked']
     assert run['kept'] == run['total'] > 0
@@ -568,10 +616,14 @@ def test_lt3_kept_records_kept_not_zero():
     assert run['masked'] is False
     assert run['total'] == len(pm.base)
     # kept counts PROBES (every cell); the SELECTED count lives in the
-    # reason text only (round-2: kept=1 vs 'full grid probed' contradicted
-    # the universal kept=actually-probed law)
+    # reason text only (round-2: kept=1 while the reason claimed the whole
+    # grid was probed contradicted the universal kept=actually-probed law)
     assert run['kept'] == run['total']
     assert run['reason'].startswith("mask selected 1 cells (<3)")
+    # L5: the disable WORDING is pinned, not just its prefix - a
+    # regression back to 'full grid probed' must fail here (wording law)
+    assert run['reason'].endswith("native adaptive bbox probed, every"
+                                  " cell measured")
 
 
 def test_mismatch_kept_counts_real_probes():
@@ -699,7 +751,7 @@ def test_stale_adaptive_request_resets_on_bare_calibrate():
     assert mm._last_run['reason'].startswith("calibrate ran non-adaptive")
 
 
-def test_full_grid_fallback_reason_reaches_log_and_verbose_echo(caplog):
+def test_unmasked_fallback_reason_reaches_log_and_verbose_echo(caplog):
     # round-2 F3: the early-return fallback was silent on BOTH surfaces
     # while installation.md promises 'grep mask_mesh klippy.log gives the
     # detail'; _disable logged via _respond — mirror it. verbose defaults
@@ -714,6 +766,24 @@ def test_full_grid_fallback_reason_reaches_log_and_verbose_echo(caplog):
     pm.start_probe(cal)
     resp = "".join(cal.get('_responses') or [])
     assert "calibrate ran non-adaptive" in resp
+
+
+def test_precheck_disable_clears_previous_run_margin():
+    # review-round-4 A-4/L4: a pre-check disable (masking never engaged)
+    # runs BEFORE any margin is derived, so it must clear the PREVIOUS
+    # masked run's margin - "a disabled run derives no margin, so a
+    # stale margin is never attributed to it" (how-it-works law).
+    mm, pm, bmc = make()
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+    mm._adaptive = True
+    pm.probe_helper.points = _serpentine(pm.base, XS, YS)
+    mm._apply_mask(pm)                     # run 1: masked, derives margin
+    assert mm._last_run['masked'] is True
+    assert mm._last_margin is not None
+    mm._adaptive = False                   # run 2: bare -> pre-check disable
+    mm._apply_mask(pm)
+    assert mm._last_run['masked'] is False
+    assert mm._last_margin is None         # the fix: no stale margin
 
 
 # ---------------------------------------------------------------------
@@ -747,3 +817,396 @@ def test_seam_preflight_requires_is_round():
     mm = mm_mod.MaskMesh(FakeConfig(printer, {'mask_enable': True}))
     with pytest.raises(_Err):
         mm._handle_connect()
+
+
+# ----------------------------------------------------------------------
+# object_source (Phase 1, plan 2026-12-03): the four-mode menu wired
+# through the REAL mask path. Fixtures are 4x4 lattices (XS/YS=50..200):
+#   arch   = upside-down-U class: projection covers the whole bed, layer
+#            1 contacts only the two leg columns -> polygon keeps 16,
+#            every derived mode keeps 8 (the whole product case).
+#   brim   = Q1 class: a purge/brim line across row 0 outside every
+#            polygon + a 4-cell blob inside -> footprint keeps 8 (and
+#            says so), hybrid's AND trims to 4.
+
+ARCH_POLY = [[40, 40], [210, 40], [210, 210], [40, 210]]
+LEGS_A = [[40, 40], [60, 40], [60, 160], [40, 160]]
+LEGS_B = [[190, 40], [210, 40], [210, 160], [190, 160]]
+BLOB_POLY = [[80, 80], [200, 80], [200, 200], [80, 200]]
+
+
+def _write_gcode(tmp_path, lines):
+    p = tmp_path / "plate.gcode"
+    p.write_text("\n".join(lines) + "\n")
+    return str(p)
+
+
+def _arch_gcode(tmp_path):
+    import itertools
+    e = itertools.count(0.5, 0.5)            # absolute E, always rising
+    leg_rows = []
+    for y in (50.0, 100.0, 150.0, 200.0):
+        leg_rows += ["G1 X45 Y%.0f F5000" % y,
+                     "G1 X55 Y%.0f E%.1f F1200" % (y, next(e)),
+                     "G1 X195 Y%.0f F5000" % y,
+                     "G1 X205 Y%.0f E%.1f" % (y, next(e))]
+    return _write_gcode(tmp_path, [";LAYER_CHANGE",
+                                   "EXCLUDE_OBJECT_DEFINE NAME=arch "
+                                   "POLYGON=%s" % json.dumps([ARCH_POLY]),
+                                   "G1 Z0.2 F600"] + leg_rows +
+                                   [";LAYER_CHANGE"])
+
+
+def _brim_gcode(tmp_path):
+    return _write_gcode(tmp_path, [
+        ";LAYER_CHANGE",
+        "EXCLUDE_OBJECT_DEFINE NAME=a POLYGON=%s" % json.dumps(LEGS_A),
+        "EXCLUDE_OBJECT_DEFINE NAME=b POLYGON=%s" % json.dumps(LEGS_B),
+        "G1 X45 Y50 F5000", "G1 X205 Y50 E1 F1200",     # brim, row 0
+        "G1 X100 Y100 F5000", "G1 X150 Y100 E2",
+        "G1 X100 Y150 F5000", "G1 X150 Y150 E3",
+        ";LAYER_CHANGE"])
+
+
+def _run_source(tmp_path, source, gcode, polys, margin=0.0):
+    opts = {'mask_margin': margin}
+    if source is not None:
+        opts['object_source'] = source
+    mm, pm, bmc = make(options=opts, gcode_file=gcode)
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=json.dumps(polys)))
+    mm._adaptive = True
+    pm.probe_helper.points = _serpentine(pm.base, XS, YS)
+    msgs = []
+    mm._respond = msgs.append            # capture the echo channel
+    mm._apply_mask(pm)
+    return mm, pm, msgs
+
+
+def test_object_source_default_is_polygon_and_never_parses(tmp_path):
+    # dark-ship law: with no object_source set, a loaded gcode must not
+    # change a single kept cell (S15-era behavior, byte-identical)
+    mm, pm, msgs = _run_source(tmp_path, None, _arch_gcode(tmp_path),
+                               [ARCH_POLY])
+    assert mm.get_status(0)['source'] == 'polygon'
+    assert len(pm.probe_helper.points or []) == len(pm.base)  # keeps everything
+    assert not any('source=' in m for m in msgs)
+
+
+def test_object_source_rejects_unknown_value():
+    printer = FakePrinter(bed_mesh=FakeWrap(FakeBedMesh(
+        FakeProbeManager(XS, YS))))
+    with pytest.raises(_Err):
+        mm_mod.MaskMesh(FakeConfig(printer, {'mask_enable': True,
+                                            'object_source': 'vibes'}))
+
+
+def test_footprint_prunes_the_arch_shadow(tmp_path):
+    # the product case, runtime: polygon keeps 16 (all 'inside' the
+    # arch), footprint keeps the 8 cells plastic actually touches
+    mm, pm, _ = _run_source(tmp_path, 'footprint', _arch_gcode(tmp_path),
+                            [ARCH_POLY])
+    assert len(pm.probe_helper.points or []) == 8
+    run = mm.get_status(0)
+    assert run['masked'] and run['kept'] == 8 and run['total'] == 16
+    assert run['source'] == 'footprint'
+    assert mm._last_run['islands'] == 2
+
+
+def test_hybrid_ands_the_two_signals(tmp_path):
+    mm, pm, _ = _run_source(tmp_path, 'hybrid', _arch_gcode(tmp_path),
+                            [ARCH_POLY])
+    assert len(pm.probe_helper.points or []) == 8     # AND here = footprint
+    assert mm._last_run['source'] == 'hybrid'
+
+
+def test_island_bbox_mode_selects_the_box_set(tmp_path):
+    mm, pm, _ = _run_source(tmp_path, 'island-bbox',
+                            _arch_gcode(tmp_path), [ARCH_POLY])
+    assert len(pm.probe_helper.points or []) == 8     # two leg-column boxes
+    assert mm._last_run['islands'] == 2
+
+
+def test_footprint_keeps_brim_contact_and_says_so(tmp_path):
+    # Q1 policy as implemented: derived modes KEEP out-of-polygon
+    # contact (it is plastic) but the containment line names the count,
+    # an XY, and the verdict — never silent either way
+    mm, pm, msgs = _run_source(tmp_path, 'footprint',
+                               _brim_gcode(tmp_path), [BLOB_POLY])
+    assert len(pm.probe_helper.points or []) == 8     # 4 blob + 4 brim
+    assert any('containment' in m and '4 contact' in m and '50.0,50.0' in m
+               and 'footprint' in m for m in msgs)
+
+
+def test_hybrid_brim_is_trimmed_by_the_and(tmp_path):
+    mm, pm, msgs = _run_source(tmp_path, 'hybrid', _brim_gcode(tmp_path),
+                               [BLOB_POLY])
+    assert len(pm.probe_helper.points or []) == 4     # brim row dropped
+    assert any('containment' in m and 'AND' in m for m in msgs)
+
+
+def test_footprint_unavailable_first_layer_falls_back_to_polygon(tmp_path):
+    # Unified policy (2026-12-08): EVERY derived mode falls back to the
+    # polygon source when layer 1 cannot be read — polygon is the shipped,
+    # real-device-verified path, so a derived failure returns to it rather
+    # than to the maximal native adaptive bbox. The fallback is loud and
+    # carries the brim caveat (polygon probes the projection only).
+    mm, pm, msgs = _run_source(tmp_path, 'footprint', '', [BLOB_POLY])
+    assert len(pm.probe_helper.points or []) == 9      # polygon blob
+    run = mm.get_status(0)
+    assert run['masked'] is True and run['source'] == 'polygon'
+    assert run['reason'] is None          # masked fallback carries no reason
+    assert 'no print file loaded' in (run['source_note'] or '')
+    assert any('brim/raft contact outside' in m for m in msgs)
+
+
+def test_hybrid_unavailable_first_layer_falls_back_to_polygon(tmp_path):
+    # Same unified fallback as footprint/island-bbox (2026-12-08): every
+    # derived mode returns to the polygon source when layer 1 cannot be
+    # read. hybrid = footprint AND polygon, so polygon is a superset here.
+    mm, pm, msgs = _run_source(tmp_path, 'hybrid', '', [BLOB_POLY])
+    assert len(pm.probe_helper.points or []) == 9      # polygon blob
+    run = mm.get_status(0)
+    assert run['masked'] is True and run['source'] == 'polygon'
+    assert run['reason'] is None          # masked fallback carries no reason
+    assert 'no print file loaded' in (run['source_note'] or '')
+    g = FakeGcmd()
+    mm.cmd_MASKMESH_STATUS(g)
+    assert 'source=polygon (fallback: no print file loaded)' \
+        in g['_responses'][-1]
+
+
+def test_unparsable_file_falls_back_to_polygon(tmp_path):
+    gcode = _write_gcode(tmp_path, ["G1 X50 Y50 E1 F1200",   # no markers
+                                    "G1 X150 Y50 E2"])
+    mm, pm, msgs = _run_source(tmp_path, 'hybrid', gcode, [ARCH_POLY])
+    assert len(pm.probe_helper.points or []) == len(pm.base)
+    assert any('layer marker' in m for m in msgs)
+    assert mm._last_run['source'] == 'polygon'
+
+
+def test_derived_floor_still_degrades_to_native_adaptive_bbox(tmp_path):
+    # two contact cells, margin pinned 0 so growth cannot save it ->
+    # the same (<3) law as the polygon path: degrade to the native
+    # adaptive bbox (stock probes every cell), stamped source
+    gcode = _write_gcode(tmp_path, [";LAYER_CHANGE",
+                                    "G1 X45 Y50 F5000",
+                                    "G1 X55 Y50 E0.5 F1200",
+                                    "G1 X195 Y50 F5000",
+                                    "G1 X205 Y50 E1.0",
+                                    ";LAYER_CHANGE"])
+    mm, pm, msgs = _run_source(tmp_path, 'footprint', gcode, [ARCH_POLY])
+    assert mm.get_status(0)['masked'] is False
+    assert '(<3)' in mm._last_run['reason']
+    assert mm._last_run['source'] == 'footprint'
+
+
+def test_fallback_to_polygon_that_yields_lt3_disables_loudly(tmp_path):
+    # review-round-4 M1/B-3: the derived->polygon fallback does NOT
+    # guarantee masking. If the polygon source itself yields <3 cells,
+    # the run disables to the native adaptive bbox; status carries BOTH
+    # the fallback note AND the <3 reason, and source is re-stamped to
+    # what RAN (polygon), never 'none'.
+    tiny = [[[99.0, 99.0], [101.0, 99.0], [101.0, 101.0],
+             [99.0, 101.0], [99.0, 99.0]]]
+    mm, pm, msgs = _run_source(tmp_path, 'footprint', '', tiny, margin=0.0)
+    run = mm.get_status(0)
+    assert run['masked'] is False
+    assert run['source'] == 'polygon'          # re-stamped, not 'none'
+    assert '(<3)' in run['reason']
+    assert 'fallback: no print file loaded' in (run['source_note'] or '')
+
+
+def test_status_line_reports_source_and_islands(tmp_path):
+    mm, pm, _ = _run_source(tmp_path, 'footprint', _arch_gcode(tmp_path),
+                            [ARCH_POLY])
+    g = FakeGcmd()
+    mm.cmd_MASKMESH_STATUS(g)
+    txt = g['_responses'][-1]
+    assert 'source=footprint islands=2' in txt
+    assert 'kept=8/16' in txt
+
+
+# --- chunked derivation wiring (motion-safety, rig 2026-12-07) --------
+# The derived path must hand first_layer a tick that yields to the
+# reactor (MCU 'Timer too close' on the wbrim rig arm: ~475 ms of
+# synchronous Python mid-print), and ANY tick raise (pause during a
+# cancel) must fall back to the polygon source, never crash the
+# calibrate. These fixtures finish far under the 15 ms budget, so only
+# the count fallback can drive them: TICK_WORK (the ceiling) AND
+# TICK_CHECK (the check granularity, must be <= TICK_WORK) are shrunk.
+
+def _force_chunking(monkeypatch, mm_mod):
+    monkeypatch.setattr(mm_mod.fl, 'TICK_WORK', 8)
+    monkeypatch.setattr(mm_mod.fl, 'TICK_CHECK', 4)
+
+
+def test_derived_path_yields_to_reactor(tmp_path, monkeypatch):
+    _force_chunking(monkeypatch, mm_mod)
+    FakeReactor.pauses = 0
+    mm, pm, _ = _run_source(tmp_path, 'footprint', _arch_gcode(tmp_path),
+                            [ARCH_POLY])
+    assert FakeReactor.pauses >= 1
+    assert len(pm.probe_helper.points or []) == 8      # result unchanged
+
+
+def test_persistent_tick_raise_disables_to_native_adaptive_bbox(tmp_path, monkeypatch):
+    # A persistent tick raise (pause during cancel) aborts the derived
+    # pass AND the polygon retry: masking disables to the native
+    # adaptive bbox, never crashes the calibrate. Mode-independent —
+    # every derived mode attempts the polygon fallback first.
+    monkeypatch.setattr(mm_mod.fl, 'TICK_WORK', 8)
+    class _Cancel(Exception):
+        pass
+    def boom(self):
+        def tick():
+            raise _Cancel()
+        return tick
+    monkeypatch.setattr(mm_mod.MaskMesh, '_yield_tick', boom)
+    mm, pm, msgs = _run_source(tmp_path, 'hybrid', _arch_gcode(tmp_path),
+                               [ARCH_POLY])
+    assert mm.get_status(0)['masked'] is False
+    assert mm.get_status(0)['source'] == 'none'
+    assert any('native adaptive bbox' in m for m in msgs)
+
+
+def test_hybrid_inloop_derived_failure_uses_polygon(tmp_path, monkeypatch):
+    # A derived_masks failure (not the parser) with a WORKING tick: hybrid
+    # falls back to the polygon source and stays masked (polygon is a
+    # superset of footprint AND polygon).
+    def boom(*a, **k):
+        raise RuntimeError("derived exploded")
+    monkeypatch.setattr(mm_mod.fl, 'derived_masks', boom)
+    mm, pm, msgs = _run_source(tmp_path, 'hybrid', _arch_gcode(tmp_path),
+                               [BLOB_POLY])
+    run = mm.get_status(0)
+    assert run['masked'] is True and run['source'] == 'polygon'
+    assert any('polygon source used' in m for m in msgs)
+
+
+def test_footprint_inloop_derived_failure_uses_polygon(tmp_path, monkeypatch):
+    # review-round-4 M3: the in-loop derived_masks fallback is UNIFORM
+    # across derived modes - footprint (not just hybrid) returns to the
+    # polygon source when derived_masks raises mid-pass (pause/cancel).
+    # Pins the changed branch for a NON-hybrid mode, and (L1) that the
+    # in-loop fallback carries the SAME brim caveat as parse-time.
+    def boom(*a, **k):
+        raise RuntimeError("derived exploded")
+    monkeypatch.setattr(mm_mod.fl, 'derived_masks', boom)
+    mm, pm, msgs = _run_source(tmp_path, 'footprint', _arch_gcode(tmp_path),
+                               [BLOB_POLY])
+    run = mm.get_status(0)
+    assert run['masked'] is True and run['source'] == 'polygon'
+    assert any('polygon source used' in m for m in msgs)
+    assert any('brim/raft contact outside' in m for m in msgs)
+
+
+def test_island_bbox_unavailable_falls_back_to_polygon(tmp_path):
+    # The third derived mode obeys the same unified fallback (2026-12-08):
+    # island-bbox with no readable layer 1 returns to the polygon source
+    # and stays masked, rather than probing the whole native bbox.
+    mm, pm, msgs = _run_source(tmp_path, 'island-bbox', '', [BLOB_POLY])
+    assert len(pm.probe_helper.points or []) == 9      # polygon blob
+    run = mm.get_status(0)
+    assert run['masked'] is True and run['source'] == 'polygon'
+    assert run['reason'] is None          # masked fallback carries no reason
+    assert 'no print file loaded' in (run['source_note'] or '')
+
+
+# --- review-round pins (2026-12-08) -----------------------------------
+
+def _by_object_gcode(tmp_path, starts=("a",)):
+    """Sequential ('by object') slice shape: the captured layer-1 window
+    of object A ends at A's own layer-2 marker; object B's START never
+    appears before that boundary."""
+    lines = [";LAYER_CHANGE",
+             "EXCLUDE_OBJECT_DEFINE NAME=a POLYGON=%s" % json.dumps(LEGS_A),
+             "EXCLUDE_OBJECT_DEFINE NAME=b POLYGON=%s" % json.dumps(LEGS_B)]
+    if "a" in starts:
+        lines += ["EXCLUDE_OBJECT_START NAME=a",
+                  "G1 X45 Y50 F5000", "G1 X55 Y50 E1 F1200"]
+    if "b" in starts:
+        lines += ["EXCLUDE_OBJECT_START NAME=b",
+                  "G1 X195 Y50 F5000", "G1 X205 Y50 E2 F1200"]
+    lines += [";LAYER_CHANGE",
+              "G1 X45 Y60 F5000", "G1 X55 Y60 E3 F1200"]
+    return _write_gcode(tmp_path, lines)
+
+
+def test_by_object_print_refuses_derived_source(tmp_path):
+    # One contiguous layer-1 window holds only the first-printed
+    # object's contact, so the DERIVED source is refused (witness: the
+    # layer-1 window sees 1 of 2 object starts). Unified fallback: the
+    # mode returns to the polygon source — built from ALL defined
+    # objects — so the print still gets a mask covering every object
+    # instead of a whole-bbox probe (measured: a real 3-object slice
+    # kept 3/49 under derived masking).
+    mm, pm, msgs = _run_source(tmp_path, 'footprint',
+                               _by_object_gcode(tmp_path), [LEGS_A, LEGS_B])
+    run = mm.get_status(0)
+    assert run['masked'] is True and run['source'] == 'polygon'
+    assert run['reason'] is None          # masked fallback carries no reason
+    assert 'covers 1 of 2 objects' in (run['source_note'] or '')
+    points = pm.probe_helper.points or []
+    assert len(points) == 6                      # both legs, polygon
+    assert {round(p[0]) for p in points} == {50, 200}   # no object dropped
+
+
+def test_by_layer_multi_object_still_derives(tmp_path):
+    # Same plate sliced by LAYER: both objects start inside layer 1, so
+    # the witness passes and footprint runs (no false refusal).
+    mm, pm, msgs = _run_source(tmp_path, 'footprint',
+                               _by_object_gcode(tmp_path, starts=("a", "b")),
+                               [LEGS_A, LEGS_B], margin=25.0)
+    run = mm.get_status(0)
+    assert run['masked'] is True and run['source'] == 'footprint'
+    assert len(pm.probe_helper.points or []) < len(pm.base)
+
+
+def test_inloop_fallback_after_success_is_polygon_not_keyerror(
+        tmp_path, monkeypatch):
+    # Regression: a derived_masks exception on a LATER margin-growth pass
+    # (pause/cancel) used to set source='polygon' while leaving fp_mem
+    # from the previous pass, so the containment block raised
+    # KeyError('polygon') out of start_probe and killed the calibrate.
+    # Every derived mode falls back to polygon (2026-12-08), so the
+    # stale derived state has to be cleared on that path.
+    real = mm_mod.fl.derived_masks
+    calls = {"n": 0}
+
+    def flaky(*a, **k):
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise RuntimeError("pause during cancel")
+        return real(*a, **k)
+
+    monkeypatch.setattr(mm_mod.fl, 'derived_masks', flaky)
+    gcode = _write_gcode(tmp_path, [
+        ";LAYER_CHANGE",
+        "EXCLUDE_OBJECT_DEFINE NAME=a POLYGON=%s" % json.dumps(LEGS_A),
+        "G1 X50 Y50 F5000", "G1 X55 Y50 E1 F1200",   # one contact cell
+        ";LAYER_CHANGE"])
+    mm, pm, msgs = _run_source(tmp_path, 'hybrid', gcode, [BLOB_POLY],
+                               margin=0.0)
+    run = mm.get_status(0)
+    assert run['masked'] is True and run['source'] == 'polygon'
+    assert calls["n"] >= 2
+
+
+def test_status_source_is_none_when_no_object_rule_ran():
+    # A disabled/never-run install must not advertise the configured
+    # source as if it had run.
+    printer = FakePrinter(bed_mesh=FakeWrap(FakeBedMesh(
+        FakeProbeManager(XS, YS))))
+    mm = mm_mod.MaskMesh(FakeConfig(printer, {
+        'mask_enable': False, 'object_source': 'footprint'}))
+    mm._handle_connect()
+    assert mm.get_status(0)['source'] == 'none'
+
+
+def test_maskmesh_set_rejects_non_numeric_coordinates():
+    # Shape-valid but string coordinates used to reach geometry and
+    # TypeErrors inside a running calibrate.
+    mm, pm, bmc = make(options={'mask_enable': True})
+    with pytest.raises(_Err):
+        mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=json.dumps(
+            [[[0, 0], ["a", "b"], [1, 1]]])))

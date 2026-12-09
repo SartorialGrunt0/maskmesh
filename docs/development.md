@@ -19,8 +19,8 @@
 ## Portable gates (what CI runs)
 
 ```bash
-python -m pytest tests/ -q        # 85: geometry + klippy-layer + macro-render pins
-bash tests/install_battery.sh     # 70 checks, PASS=*** FAIL=0
+python -m pytest tests/ -q        # 191: geometry + klippy-layer + macro-render pins
+bash tests/install_battery.sh     # 91 checks, PASS=*** FAIL=0
 ```
 
 CI (`.github/workflows/ci.yml`) runs both on every push and PR; it installs
@@ -32,9 +32,11 @@ shallow `Klipper3d/klipper` clone, so `~/klipper` is only needed locally.
 `PASS=/FAIL=` line comes back with `FAIL=0` — the battery is scenario-based
 and prints its own tally.
 
-Unit suite, by file: `test_mask_geometry.py` (19), `test_klippy_layer.py` (37),
+Unit suite, by file: `test_mask_geometry.py` (19), `test_klippy_layer.py` (63),
 `test_derive_margin.py` (8), `test_min_coverage.py` (4), `test_offbed_reject.py`
-(6), `test_corpus_report.py` (3), `test_macro_render.py` (6).
+(6), `test_corpus_report.py` (10), `test_first_layer.py` (74),
+`test_macro_render.py` (7) — 191 collected. Read the counters, not this list, if
+a run disagrees.
 
 ## Klippy-layer pins, not component tests
 
@@ -64,7 +66,7 @@ asserting every lattice cell.
 
 Last recorded run on this harness: baseline fit `b=0.002500` (want 0.002500),
 `c=0.001276` (want 0.001250); masked **8/49 probed at margin 19.17 mm (auto)**;
-probed-cell deviation ≤0.1592 mm (tol 0.18), interpolated cells inside the
+probed-cell deviation ≤0.1592 mm (tol 0.20), interpolated cells inside the
 computed IDW bound. Absolute heights carry the simulator's trigger-timing
 bias (0.00–0.11 mm, serpentine-parity pattern) — **gradients are the honest
 invariant**, not Z values.

@@ -28,7 +28,13 @@ Stock adaptive has the identical blind spot (same polygon source, same lattice
 idea), so this is **no regression**, and comparisons stay fair. But the promise
 is: *"probe near the print's XY sweep"* — never *"probe under the plastic"*.
 Candidates for v2: centroid-keep per object (one cell, cheap, harmless on rings)
-or first-layer extrusion-envelope parsing for true contact area.
+or first-layer extrusion-envelope parsing for true contact area — the latter
+shipped in this release as the opt-in `object_source` modes (default `polygon`;
+`scripts/corpus_report.py --object-source` is the measurement instrument).
+Limitation on record: prints sliced **by object** (sequential) are refused for
+the derived modes — one layer-1 window only contains the first-printed object's
+contact, so the witness refuses derived masking and the mode falls back to the
+polygon source (which masks every defined object), and says so.
 
 ## Margin: derived, and what it costs
 

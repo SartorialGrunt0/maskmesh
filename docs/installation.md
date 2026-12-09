@@ -64,7 +64,13 @@ unusual, pass the flags — the installer aborts with a clear message when
 |---|---|
 | `<klipper>/klippy/extras/mask_mesh.py` | the `[mask_mesh]` extra |
 | `<klipper>/klippy/extras/mask_geometry.py` | the pure-geometry module it imports |
+| `<klipper>/klippy/extras/first_layer.py` | the layer-1 parser the derived object sources use |
 | `<config>/maskmesh/mask_mesh_settings.cfg` | `[mask_mesh]` settings + `BED_MESH_CALIBRATE` wrapper macro |
+| `<config>/maskmesh-update.cfg` | Moonraker update-manager registration, when `moonraker.conf` exists (plus exactly one include line in `moonraker.conf`) |
+
+The three extras are **symlinks into your clone** (what makes update-manager
+pulls a complete deploy — see Updating below); the settings file is a copy,
+and it stays yours.
 
 `printer.cfg` is **never edited**. After installing, add the include
 yourself:
@@ -80,10 +86,84 @@ modification after the block and **silently discard every saved value**
 (probe `z_offset`, profiles, PID tuning). When the include is present but
 below the header, install warns and leaves the file alone.
 
-* Re-running upgrades files in place and keeps exactly one copy of each.
+* Re-running upgrades in place (symlinks re-point, the settings file is
+  recopied or kept) and keeps exactly one of each.
 * A `maskmesh/mask_mesh_settings.cfg` you have edited is **kept** (a backup is
   taken; use `--force-config` to replace it). Unedited files are overwritten on
   upgrade.
+
+## Updating via Moonraker's update manager
+
+The extras are symlinks into the clone, and that is what makes Moonraker's
+update manager a complete deploy path here: it pulls the clone and restarts
+Klipper, and the restart loads the code the pull just wrote. No installer
+step is involved — Moonraker never executes install scripts from update
+repos, which is exactly why the install uses symlinks. `install.sh`
+registers this automatically when `moonraker.conf` exists: it writes
+`maskmesh-update.cfg` (its `path:`/`origin:` point at the actual checkout
+and its real git remote, so a fork registers the fork) and adds exactly one
+`[include maskmesh-update.cfg]` line to `moonraker.conf` — the file it
+otherwise never touches, and an inline `[update_manager maskmesh]` you wrote
+yourself is left alone. The registered section has this shape (the installer
+writes your actual absolute checkout path plus the clone's real remote and
+branch):
+
+```ini
+[update_manager maskmesh]
+type: git_repo
+path: ~/maskmesh
+origin: https://github.com/SartorialGrunt0/maskmesh.git
+primary_branch: main
+managed_services: klipper
+```
+
+Field notes:
+
+* `path` is the clone. A leading `~` expands to the home of the user Moonraker
+  itself runs as, so on a multi-user (kiauh) layout give the absolute path
+  where you cloned — that user needs write access there (the `git pull`), and
+  the klipper user needs read access (the symlinks).
+* `primary_branch: main` must be stated; Moonraker's default is `master`.
+* `managed_services: klipper` is the hook that turns the update into the
+  deploy: Moonraker restarts the Klipper service after pulling this repo,
+  and the restart lands on the symlinks. (Moonraker's git update also syncs
+  declared dependencies — venv requirements, apt packages, npm — but those
+  are app-shaped hooks, and MaskMesh has nothing to declare.)
+
+What that covers, and what it deliberately does not:
+
+* The extras: automatic for files already installed. A release that **adds** a
+  shipped file needs one `install.sh` re-run — the update manager pulls the
+  clone and restarts Klipper, but it cannot create a new symlink (this release
+  adds `first_layer.py`, so existing installs re-run `install.sh` once).
+* `maskmesh/mask_mesh_settings.cfg`: never touched by an update — your
+  tuning is yours. New shipped defaults land in the clone's `cfg/` for
+  comparison, or re-run `install.sh --force-config` to replace (backup is
+  taken first).
+* Manual alternative: `git pull` in the clone, then restart the Klipper
+  **service** (`sudo systemctl restart klipper`). `FIRMWARE_RESTART` re-runs
+  startup in the same process and does NOT re-import changed Python modules —
+  it will keep running the old code. Re-running `install.sh` is also needed
+  after MOVING the clone, or when a release adds a shipped file.
+
+Two known side effects, neither a fault:
+
+* `install.sh` places three symlinks into your Klipper checkout, so
+  Moonraker's **Klipper** entry may report
+  `Repo has untracked source files: ['klippy/extras/mask_mesh.py', ...]` on
+  the update page. Moonraker flags every untracked `.py` inside a tracked
+  repo — expected noise for any plugin installed outside its own repo, not
+  corruption.
+* The clone is load-bearing: move or delete it and Klipper fails loudly at
+  startup (missing module). Re-point from the new location:
+  `sudo -u klipper ./install.sh`.
+
+Removing MaskMesh from Moonraker: `install.sh uninstall` deletes
+`maskmesh-update.cfg` and its include line (your `moonraker.conf` is left
+equivalent to before the install — the one include line removed; a file that
+lacked a trailing newline gets one added on install and keeps it); a manually
+added section and the clone are yours to remove. Restart Moonraker afterward —
+a live section pointed at a deleted repo keeps a flagged update entry.
 
 ## It aborts before writing anything when
 
@@ -124,9 +204,9 @@ masked=False kept=0/0` with no reason suffix (nothing has calibrated yet);
 after setting `mask_enable: False` and restarting (no calibrate needed — the
 reason derives immediately) the same line ends `— mask_enable is False
 (stock meshing)`. After your first real calibrate the
-same line reports `masked=True kept=<n>/<total>` with the margin used. A masked line with an
-unexpected reason suffix (or `masked=False` after a print with objects defined)
-means masking chose a full-grid fallback — the reason tells you which, and
+same line reports `masked=True kept=<n>/<total>` with the margin used. A
+`masked=False` line after a print with objects defined means masking chose an
+unmasked fallback (native adaptive bbox) — the reason tells you which, and
 `grep mask_mesh klippy.log` gives the detail.
 
 ## Opting out without uninstalling
@@ -139,7 +219,9 @@ meshing — the opt-out is pinned by a test, not by prose.
 ## Troubleshooting chain
 
 1. `MASKMESH_STATUS` — hooks armed, version warranty, margin policy and the
-   last derived value, last calibrate `masked/kept/total — reason`.
+   last derived value, last calibrate `masked/kept/total source=… — reason`
+   (derived object sources add `islands=N`, or a `(fallback: …)` note when a
+   derived source fell back to polygons — see configuration.md).
 2. `grep mask_mesh klippy.log` — fallback reasons plus the file-only
    `run detail:` line (polygons, bbox, margin, exact probed-cell list).
 3. `BED_MESH_PROFILE LIST` — confirms what bed_mesh actually stored.

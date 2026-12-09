@@ -11,8 +11,8 @@
 #   bmc.set_adaptive_mesh  — capture the adaptive verdict (pass-through)
 #   pm.generate_points     — the mask: re-issue kept points via the
 #                            PUBLIC probe_helper.update_probe_points
-#   bmc.probe_finalize     — expand kept z's back to full-grid length so
-#                            stock's zip/length/isclose checks run whole
+#   bmc.probe_finalize     — expand kept z's back to base-lattice length
+#                            so stock's zip/length/isclose checks run whole
 #
 # Policy: any seam surprise = config.error at startup. A silently-inert
 # masking feature is the one unacceptable outcome (the KAMP lesson).
@@ -20,13 +20,35 @@
 import inspect
 import json
 import logging
+import math
 
 try:
     from . import mask_geometry as mg
 except ImportError:      # standalone import (unit tests run outside klippy)
     import mask_geometry as mg
 
+try:
+    from . import first_layer as fl
+except ImportError:
+    try:
+        import first_layer as fl
+    except ImportError:
+        # A stale install (clone pulled, symlinks not re-created) must not
+        # take Klipper down at startup: derived sources report the reason
+        # and route through the fallback policy in _apply_mask.
+        fl = None
+
 KNOWN_GOOD = ("fe4eb865", "29d4ec2")
+
+OBJECT_SOURCES = ("polygon", "footprint", "island-bbox", "hybrid")
+
+# The polygon source probes the slicer's projection only, so a polygon
+# fallback never measures brim/raft contact outside the objects. BOTH
+# polygon-fallback routes — the parse-time _derivation_failure and the
+# in-loop derived_masks handler — disclose this with the SAME clause, so a
+# downgrade is never quiet about lost coverage (review-round-4 A-1).
+_PROJECTION_CAVEAT = ("(projection only; brim/raft contact outside"
+                      " the objects is not probed)")
 
 # bed_mesh.ZrefMode is a plain int-constant class (bed_mesh.py:318);
 # str(mode) is '2', NEVER '...PROBE' — compare numerically.
@@ -67,6 +89,13 @@ class MaskMesh:
                                           minval=0.0)
         self._last_margin = None
         self.verbose = config.getboolean('verbose', True)
+        # how the mask decides where the object touches the bed (plan
+        # 2026-12-03): 'polygon' is the shipped behavior, byte-identical
+        # and the DEFAULT — the derived modes ship dark until the
+        # Phase-2 real-device A/B flips the default (Cliff's gate).
+        self.object_source = config.getchoice(
+            'object_source', {name: name for name in OBJECT_SOURCES},
+            default='polygon')
         self.gcode = self.printer.lookup_object('gcode')
         # per-run state
         self._polygons = []
@@ -116,7 +145,12 @@ class MaskMesh:
                 'margin_auto': self.margin is None,
                 'masked': run['masked'],
                 'kept': run['kept'],
-                'total': run['total']}
+                'total': run['total'],
+                # the source the LAST calibrate actually used (a derived
+                # mode that fell back reports what RAN, never the config;
+                # no object rule at all = 'none')
+                'source': run.get('source', 'none'),
+                'source_note': run.get('source_note')}
 
     def cmd_MASKMESH_SET(self, gcmd):
         raw = gcmd.get('POLYGONS', '[]')
@@ -132,6 +166,15 @@ class MaskMesh:
                                and len(p) >= 2 for p in ring)):
                 raise gcmd.error("mask_mesh: polygon %d is not a ring of"
                                  " >=3 [x, y] points" % i)
+            # coordinates must be finite numbers: a string slips through
+            # the shape check and then TypeErrors inside geometry while a
+            # calibrate is running (caught by review, 2026-12-08)
+            for p in ring:
+                if not all(isinstance(v, (int, float))
+                           and not isinstance(v, bool)
+                           and math.isfinite(v) for v in p[:2]):
+                    raise gcmd.error("mask_mesh: polygon %d has a non-numeric"
+                                     " coordinate" % i)
         self._polygons = polys
 
     def cmd_MASKMESH_STATUS(self, gcmd):
@@ -141,7 +184,7 @@ class MaskMesh:
         gcmd.respond_info(
             "mask_mesh: hooks armed=%s enable=%s margin=%s\n"
             "klipper=%s known_good=%s\n"
-            "last calibrate: masked=%s kept=%d/%d%s"
+            "last calibrate: masked=%s kept=%d/%d source=%s%s%s%s"
             % (self._hooks_ok, self.enable,
                ("auto (factor %.2f cap %.1f%s)"
                 % (self.margin_factor, self.margin_cap,
@@ -153,6 +196,11 @@ class MaskMesh:
                bool(ver) and any(str(ver).startswith(h)
                                 for h in KNOWN_GOOD),
                run['masked'], run['kept'], run['total'],
+               run.get('source', 'none'),
+               "" if run.get('islands') is None
+               else " islands=%d" % run['islands'],
+               "" if not run.get('source_note')
+               else " (%s)" % run['source_note'],
                "" if not run.get('reason') else
                " — " + run['reason']))
 
@@ -305,14 +353,16 @@ class MaskMesh:
             self._gcmd.respond_info("mask_mesh: " + msg)
 
     def _disable(self, reason, total=0, kept=None):
-        # every full-grid fallback records WHY, and the REAL grid size,
+        # every unmasked fallback records WHY, and the REAL grid size,
         # with kept = cells actually probed — EVERY _disable path lets
-        # stock probe the whole grid, so the default is kept=total
-        # (round-2: kept=0/16 on a round bed read as 'probed nothing'
-        # and the <3-cell row contradicted its own 'full grid probed'
-        # reason); a disabled run derives no margin.
+        # stock probe its whole native lattice, so the default is
+        # kept=total (round-2: kept=0/16 on a round bed read as 'probed
+        # nothing' and the <3-cell row contradicted its own 'native
+        # adaptive bbox probed' reason); a disabled run derives no
+        # margin.
         self._last_run = {'masked': False, 'kept': total if kept is None
-                          else kept, 'total': total, 'reason': reason}
+                          else kept, 'total': total, 'reason': reason,
+                          'source': 'none'}
         self._last_margin = None
         self._respond(reason + " — masking disabled")
 
@@ -329,6 +379,53 @@ class MaskMesh:
         # (an [exclude_object] with no objects defined yet otherwise
         # silently drops them and misattributes the reason)
         return polys or None
+
+    def _yield_tick(self):
+        # Chunked derivation (rig 2026-12-07: even ~475 ms bucketed
+        # stalled the MCU 'Timer too close' mid-print): yields to the
+        # reactor between work chunks so the live print's move timers
+        # keep running. A raise here (e.g. pause during cancel)
+        # aborts the derivation into the polygon-source fallback.
+        reactor = self.printer.get_reactor()
+        def tick():
+            reactor.pause(reactor.NOW)
+        return tick
+
+    def _layer1_segments(self):
+        """Layer-1 contact segments from the file under print
+        (virtual_sdcard's status file_path). The calibrate runs from the
+        print-start macro while the file sits on disk, and the parser
+        stops at end-of-layer-1. Any failure returns
+        (None, reason, starts): the caller applies the fallback policy
+        (EVERY derived mode -> polygon source, the shipped and
+        real-device-verified path; see _derivation_failure)."""
+        if fl is None:
+            return (None, "first_layer module missing (re-run install.sh)",
+                    frozenset())
+        vsd = self.printer.lookup_object('virtual_sdcard', None)
+        if vsd is None:
+            return None, "no [virtual_sdcard] configured", frozenset()
+        try:
+            # klippy's Printer.get_reactor is a METHOD (klippy.py:43):
+            # getattr(printer,'get_reactor') is the bound function and
+            # .monotonic() on it dies on any real printer (rig,
+            # 2026-12-04 — hidden while fakes lacked the method)
+            when = self.printer.get_reactor().monotonic()
+            path = vsd.get_status(when).get('file_path')
+        except Exception as exc:            # status surface moved
+            return (None, "virtual_sdcard status unreadable (%s)" % exc,
+                    frozenset())
+        if not path:
+            return None, "no print file loaded", frozenset()
+        stats = {}
+        try:
+            segs = fl.parse_first_layer(str(path),
+                                        tick=self._yield_tick(), stats=stats)
+            return segs, None, stats.get("starts") or frozenset()
+        except fl.FirstLayerError as exc:
+            return None, str(exc), frozenset()
+        except Exception as exc:      # e.g. reactor pause during cancel
+            return None, "parse aborted (%s)" % exc, frozenset()
 
     def _apply_mask(self, pm):
         # live state takes precedence; MASKMESH_SET polygons are
@@ -351,11 +448,15 @@ class MaskMesh:
                     reason = "calibrate ran non-adaptive (pass ADAPTIVE=1 to mask)"
             else:
                 reason = "no object polygons available"
-            # full-grid fallback: stock probes EVERY cell, so 'kept' is the
-            # real probed count — kept=0 read as 'probed nothing' (README
+            # stock-probes-everything fallback: 'kept' is the real
+            # probed count — kept=0 read as 'probed nothing' (README
             # law: kept = cells actually probed)
             self._last_run = {'masked': False, 'kept': len(base),
                               'total': len(base), 'reason': reason}
+            # a pre-check disable runs BEFORE any margin is derived: clear
+            # the previous run's margin so it is never attributed to this
+            # one (how-it-works diagnostics law; review-round-4 A-4)
+            self._last_margin = None
             # round-2 F3: this path was fully silent while installation.md
             # promises 'grep mask_mesh klippy.log gives the detail' —
             # _disable's reasons reach the log via _respond, mirror that:
@@ -393,15 +494,88 @@ class MaskMesh:
             self._disable("all polygons outside the mesh area (stale"
                           " defines or bad coords?)", total=len(base))
             return
+        configured_source = self.object_source
+        source = configured_source
+        source_note = None
+        islands_n = None
+        fp_mem = segs = None
+        poly_mem = None
+        derived_detail = None
+        if source != 'polygon':
+            segs, why, starts = self._layer1_segments()
+            if segs is not None:
+                n_objs = len(polys)
+                if n_objs > 1 and 0 < len(starts) < n_objs:
+                    # Sequential ("by object") print: one contiguous
+                    # layer-1 region holds only the first-printed
+                    # object's contact (measured: a real 3-object
+                    # by-object slice yields 3/49 kept, islands=1, while
+                    # its by-layer twin yields 12 across 3 islands).
+                    # Objects 2..N would be silently unprobed — refuse
+                    # derived masking loudly instead.
+                    segs = None
+                    why = ("first layer covers %d of %d objects"
+                           " (by-object/sequential print?)"
+                           % (len(starts), n_objs))
+            if segs is None:
+                source = self._derivation_failure(configured_source, why)
+                source_note = "fallback: %s" % why
         membership = path = None
         for _ in range(3):
-            membership = mg.build_membership(xs, ys, polys, margin)
-            forced = mg.ensure_min_coverage(membership, xs, ys,
-                                           polys, margin)
-            if forced:
-                self._respond("min-coverage: %d nearest cell(s) kept"
-                              " for object(s) between lattice points"
-                              % len(forced))
+            if source == 'polygon':
+                try:
+                    step = (fl.pacer(self._yield_tick())
+                            if fl is not None else None)
+                    membership = mg.build_membership(xs, ys, polys, margin,
+                                                     tick=step)
+                    forced = mg.ensure_min_coverage(membership, xs, ys,
+                                                    polys, margin, tick=step)
+                except Exception as exc:   # pause/cancel during the pass
+                    self._disable("mask membership aborted (%s) — native"
+                                  " adaptive bbox probed" % exc,
+                                  total=len(base))
+                    return
+                if forced:
+                    self._respond("min-coverage: %d nearest cell(s) kept"
+                                  " for object(s) between lattice points"
+                                  % len(forced))
+            else:
+                assert fl is not None   # _layer1_segments returned None otherwise
+                # ONE truth table with the corpus instrument, shared
+                # through first_layer.derived_masks; margin dilates BOTH
+                # terms (Q3 ruling 2026-12-04 — polygon-only dilation
+                # thins bridge-leg margins). ensure_min_coverage stays
+                # polygon-path-only: its job (objects between lattice
+                # points) is defined on polygons, and the instrument
+                # never forced derived sets (parity, not omission).
+                try:
+                    fp_mem, hy_mem, dinfo = fl.derived_masks(
+                        xs, ys, segs, polys, margin, tick=self._yield_tick())
+                except Exception as exc:   # incl. pause-during-cancel
+                    # same policy as a derivation failure: return to the
+                    # proven polygon path rather than the maximal one;
+                    # stale derived state must not leak into the polygon
+                    # pass (the round-3 KeyError('polygon') regression)
+                    note = "derived masks failed (%s)" % exc
+                    self._respond("object_source '%s': %s — polygon"
+                                  " source used %s"
+                                  % (configured_source, note,
+                                     _PROJECTION_CAVEAT))
+                    source = 'polygon'
+                    source_note = "fallback: %s" % note
+                    fp_mem = poly_mem = islands_n = None
+                    derived_detail = None
+                    path = None
+                    continue
+                membership = {"footprint": fp_mem, "hybrid": hy_mem,
+                              "island-bbox": dinfo["bbox_mem"]}[source]
+                poly_mem = dinfo.get("poly_mem")
+                islands_n = dinfo["islands"]
+                derived_detail = (" segs=%d cells=%d islands=%d"
+                                  " outside=%d" % (len(segs or []),
+                                                   dinfo["cells"],
+                                                   dinfo["islands"],
+                                                   dinfo["outside"]))
             path = mg.plan_probe_path(membership)
             if len(path) >= 3:
                 break
@@ -410,20 +584,48 @@ class MaskMesh:
             margin *= 1.5
         if len(path or []) < 3:
             # update_probe_points(min_points=3) would fail the whole
-            # calibrate with a config error — degrade to full grid,
-            # loudly, instead
+            # calibrate with a config error — degrade to the native
+            # adaptive bbox (stock probes every cell of it), loudly.
             self._disable("mask selected %d cells (<3) after margin growth —"
-                          " full grid probed, every cell measured" % len(path or []),
+                          " native adaptive bbox probed, every cell"
+                          " measured" % len(path or []),
                           total=len(base))
+            self._stamp_source(source, islands_n, source_note)
             return
+        if fp_mem is not None and source != 'polygon':
+            # containment evidence (Q1): how much first-layer contact
+            # the polygons do NOT vouch for, and what this mode does
+            # about it — the brim question made visible, never decided
+            # silently. hybrid's AND trims; footprint/island-bbox keep.
+            # (fp_mem is the "derived source actually ran" gate; the
+            # source check is belt-and-braces — an in-loop fallback
+            # clears it too.)
+            if poly_mem is None:
+                poly_mem = mg.build_membership(
+                    xs, ys, polys, margin,
+                    tick=fl.pacer(self._yield_tick()) if fl is not None
+                    else None)
+            outside = sorted((xs[c], ys[r])
+                             for r in range(len(ys)) for c in range(len(xs))
+                             if fp_mem[r][c] and not poly_mem[r][c])
+            if outside:
+                verdict = {
+                    "footprint": "kept by the footprint (plastic's word)",
+                    "hybrid": "dropped by the AND",
+                    "island-bbox": "kept by the island boxes"}[source]
+                self._respond("containment: %d contact cell(s) outside"
+                              " every polygon (e.g. %.1f,%.1f) — %s"
+                              % (len(outside), outside[0][0],
+                                 outside[0][1], verdict))
         plan = mg.build_fill_plan(base, membership, path, xs, ys)
         if len(plan['path']) == len(base):
             # mask keeps everything: stock path, stock finalize — still
-            # record WHY nothing was masked (fail-loud law: every full-grid
-            # outcome explains itself in MASKMESH_STATUS)
+            # record WHY nothing was masked (fail-loud law: every
+            # unmasked outcome explains itself in MASKMESH_STATUS)
             self._last_run = {'masked': False, 'kept': len(base),
                               'total': len(base),
                               'reason': "mask kept every lattice cell"}
+            self._stamp_source(source, islands_n, source_note)
             return
         # re-issue the probe path through the PUBLIC api. Stock appends
         # the zero reference as the LAST path point in ZrefMode.PROBE
@@ -441,9 +643,13 @@ class MaskMesh:
                       'base_points': base}
         self._last_run = {'masked': True, 'kept': len(plan['path']),
                           'total': len(base)}
+        self._stamp_source(source, islands_n, source_note)
         self._respond("masked calibrate: %d/%d cells probed "
-                      "(margin %.2f %s)"
-                      % (len(plan['path']), len(base), margin, mode))
+                      "(margin %.2f %s%s)"
+                      % (len(plan['path']), len(base), margin, mode,
+                         "" if source == 'polygon'
+                         else " source=%s islands=%s"
+                         % (source, islands_n)))
         # file-only run detail: greppable ground truth for first-layer
         # debugging (which cells, which polygons, what margin)
         bbox = "none"
@@ -453,10 +659,39 @@ class MaskMesh:
             bbox = "%.1f,%.1f-%.1f,%.1f" % (min(fx), min(fy),
                                            max(fx), max(fy))
         logging.info("mask_mesh: run detail: %d polygon(s) bbox[%s];"
-                     " margin %.2f %s; probed cells: %s"
-                     % (len(polys), bbox, margin, mode,
+                     " margin %.2f %s; source=%s%s; probed cells: %s"
+                     % (len(polys), bbox, margin, mode, source,
+                        derived_detail or "",
                         " ".join("%.1f,%.1f" % (p[0], p[1])
                                  for p in plan['path'])))
+
+    def _derivation_failure(self, configured, why):
+        """Fallback policy for a derived source that could not run.
+
+        EVERY derived mode falls back to the polygon source: polygon is
+        the shipped, real-device-verified behavior, so a failure in the
+        new derived path returns to the proven path rather than to the
+        maximal one (the native adaptive bbox). The fallback is loud and
+        carries the brim caveat — polygon probes the projection, so
+        brim/raft contact OUTSIDE the objects is not measured (the Q1
+        brim question, made visible, never decided silently).
+
+        Returns 'polygon'; the caller records the reason as source_note.
+        """
+        self._respond("object_source '%s': first layer unavailable"
+                      " (%s) — polygon source used %s"
+                      % (configured, why, _PROJECTION_CAVEAT))
+        return 'polygon'
+
+    def _stamp_source(self, source, islands_n, source_note):
+        # every post-resolution outcome says which source RAN — the
+        # config key alone would lie after a fallback (status law)
+        if self._last_run is not None:
+            self._last_run['source'] = source
+            if islands_n is not None:
+                self._last_run['islands'] = islands_n
+            if source_note:
+                self._last_run['source_note'] = source_note
 
     def _expand(self, plan, pm, positions):
         probed = list(positions)

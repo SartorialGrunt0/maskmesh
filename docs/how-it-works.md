@@ -78,19 +78,21 @@ The guarantee of the derived rule: every part edge has a probe within
 
 Order of operations inside `_apply_mask`:
 
-1. Full-grid fallbacks, each recording **why** plus the real grid size:
+1. Unmasked (native adaptive bbox) fallbacks, each recording **why** plus the real grid size:
    `mask_enable` false · non-adaptive calibrate · no polygons · rapid_scan ·
    manual method · faulty regions (`pm.substitutes`) · round bed · grid smaller
    than 4 points · every polygon outside the lattice box.
 2. Membership at the effective margin, then the **minimum-coverage floor**
    (`ensure_min_coverage`): an object sitting entirely between lattice points
-   keeps its nearest cell, checked per object.
+   keeps its nearest cell, checked per object. A pause or cancel that aborts
+   the pass disables to the native adaptive bbox **loudly**, recording the
+   reason (`mask membership aborted …`).
 3. Margin-growth loop: fewer than 3 kept cells → grow the margin ×1.5 and retry
-   (up to 3 attempts). Still under 3 → degrade to a full grid **loudly**,
-   because `update_probe_points(min_points=3)` would otherwise fail the whole
-   command.
+   (up to 3 attempts). Still under 3 → degrade to the native adaptive bbox
+   **loudly**, because `update_probe_points(min_points=3)` would otherwise fail
+   the whole command.
 4. If the mask keeps every cell, stock path and stock finalize run unchanged
-   — and the reason is still recorded, so no full-grid outcome is silent.
+   — and the reason is still recorded, so no unmasked outcome is silent.
 5. Otherwise: fill plan → re-planned probe path → `update_probe_points(path, 3)`.
 
 The probe path is re-planned so kept cells run as contiguous row/column runs,
@@ -150,9 +152,9 @@ Every calibrate leaves one machine-readable record (`_last_run`):
 `masked`, `kept`, `total`, `reason`, and the effective margin for masked runs.
 Rules:
 
-* every full-grid fallback carries a reason **and** the real grid size
-  (`kept=0/0` after a 49-point fallback would otherwise read as "never
-  calibrated");
+* every unmasked (native adaptive bbox) fallback carries a reason **and** the
+  real grid size (`kept=0/0` after a 49-point fallback would otherwise read as
+  "never calibrated");
 * a disabled run derives no margin, so a stale margin is never attributed to it;
 * a successful masked run additionally writes a file-only log line with polygon
   count and bbox, effective margin and the exact probed-cell coordinates, so any
