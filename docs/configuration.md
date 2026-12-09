@@ -14,7 +14,7 @@ This file is yours to edit — an edited copy is kept on upgrade.
 | `mask_margin_factor` | `0.5` | derived margin = `factor × d`, where `d` is the larger adapted probe spacing of this calibrate. |
 | `mask_margin_cap` | `25.0` | upper bound (mm) on the derived margin, so coarse lattices don't dilate into a near-full grid. |
 | `verbose` | `True` | echo calibrate diagnostics into the console/gcode response, not only `klippy.log`. |
-| `object_source` | `polygon` (commented out in the shipped file) | how bed contact is decided: `polygon` = the slicer's projection polygons (the shipped behavior, byte-identical); `footprint` = first-layer extrusion occupancy, parsed from the file under print (prunes overhang/bridge shadow, keeps brim/raft contact); `island-bbox` = each connected footprint island's bounding box; `hybrid` = footprint ∧ polygon (a cell is kept only if BOTH signals claim contact). Derived sources parse only layer 1 (~0.1 s on a dense brim-heavy layer, paced). The fallback is **loud and uniform**: every derived mode returns to the polygon source (the shipped, real-device-verified path) and keeps masking, with the reason in `MASKMESH_STATUS`; polygon probes the projection only, so brim/raft contact outside the slicer's shapes is not measured. Prints sliced **by object** (sequential) are refused for derived modes (one layer-1 window sees only the first object) and fall back to polygon, which masks every defined object. Masking disables to the native adaptive bbox only when the polygon source itself cannot carry the run. The `polygon` default is deliberate: derived modes are opt-in until the real-device A/B ships a new default. |
+| `object_source` | `polygon` (commented out in the shipped file) | how bed contact is decided: `polygon` = the slicer's projection polygons (the shipped behavior, byte-identical); `footprint` = first-layer extrusion occupancy, parsed from the file under print (prunes overhang/bridge shadow, keeps brim/raft contact); `island-bbox` = each connected footprint island's bounding box; `hybrid` = footprint ∧ polygon (a cell is kept only if BOTH signals claim contact). Derived sources parse only layer 1 (~0.1 s on a dense brim-heavy layer, paced). The fallback is **loud and uniform**: every derived mode returns to the polygon source (the shipped, real-device-verified path) and keeps masking, with the reason in `MASKMESH_STATUS`; polygon probes the projection only, so brim/raft contact outside the slicer's shapes is not measured. Prints sliced **by object** (sequential) are refused for derived modes (one layer-1 window sees only the first object) and fall back to polygon, which masks every defined object. Masking disables to the native adaptive bbox when the polygon source cannot carry the run — or for any other unmasked reason in the table below. The `polygon` default is deliberate: derived modes are opt-in until the real-device A/B ships a new default. |
 
 The margin is the only knob that changes *what* gets probed; the derivation is
 explained in [how-it-works](how-it-works.md) and its cost in
@@ -118,8 +118,9 @@ path, so a derived failure (unreadable layer 1, missing file, a **by-object**
 sequential slice) goes back to it rather than to the maximal native adaptive
 bbox. The status line reads `source=polygon (fallback: <why>)`. As long as the
 polygon source carries the run the calibrate stays `masked=True` with no
-`— <reason>` suffix; if the polygon source itself cannot carry it (fewer than 3
-cells surviving, say), the run disables instead and the suffix appears (below).
+`— <reason>` suffix; if the polygon produces fewer than 3 surviving cells the run
+disables and the suffix appears (below), while a mask that would keep every
+lattice cell passes through unmasked (`masked=False`) instead.
 Polygon probes the projection only, so brim/raft contact outside the slicer's
 shapes is not measured — the fallback never probes the whole bed.
 

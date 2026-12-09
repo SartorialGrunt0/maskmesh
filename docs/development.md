@@ -19,7 +19,7 @@
 ## Portable gates (what CI runs)
 
 ```bash
-python -m pytest tests/ -q        # 188: geometry + klippy-layer + macro-render pins
+python -m pytest tests/ -q        # 191: geometry + klippy-layer + macro-render pins
 bash tests/install_battery.sh     # 91 checks, PASS=*** FAIL=0
 ```
 
@@ -32,10 +32,10 @@ shallow `Klipper3d/klipper` clone, so `~/klipper` is only needed locally.
 `PASS=/FAIL=` line comes back with `FAIL=0` — the battery is scenario-based
 and prints its own tally.
 
-Unit suite, by file: `test_mask_geometry.py` (19), `test_klippy_layer.py` (60),
+Unit suite, by file: `test_mask_geometry.py` (19), `test_klippy_layer.py` (63),
 `test_derive_margin.py` (8), `test_min_coverage.py` (4), `test_offbed_reject.py`
 (6), `test_corpus_report.py` (10), `test_first_layer.py` (74),
-`test_macro_render.py` (7) — 188 collected. Read the counters, not this list, if
+`test_macro_render.py` (7) — 191 collected. Read the counters, not this list, if
 a run disagrees.
 
 ## Klippy-layer pins, not component tests
