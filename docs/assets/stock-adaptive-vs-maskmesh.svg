@@ -115,5 +115,5 @@
 <circle cx="809.2" cy="188.2" r="3" fill="none" stroke="#94a3b8" stroke-width="1.2"/>
 <circle cx="809.2" cy="128.8" r="3" fill="none" stroke="#94a3b8" stroke-width="1.2"/>
 <circle cx="809.2" cy="69.2" r="3" fill="none" stroke="#94a3b8" stroke-width="1.2"/>
-<g font-size="11" fill="#475569"><text x="24" y="449">solid green = inside a silhouette · pale green = added by the margin · hollow = not probed, its height is reconstructed from the probed cells and handed to stock bed_mesh</text><text x="24" y="463">red dashed = the adaptive bounding box</text></g>
+<g font-size="11" fill="#475569"><text x="24" y="449">solid green = inside a silhouette · pale green = added by the margin · hollow = not probed</text><text x="24" y="463">red dashed = the adaptive bounding box · unprobed heights are reconstructed from the probed cells and handed to stock bed_mesh</text></g>
 </svg>

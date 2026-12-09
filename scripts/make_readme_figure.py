@@ -176,13 +176,16 @@ def main():
                 svg.append('<circle cx="%.1f" cy="%.1f" r="3" fill="none" '
                            'stroke="#94a3b8" stroke-width="1.2"/>' % (cx, cy))
 
+    # Two footer lines: one line carrying all three facts rendered ~40 px
+    # past the viewBox right edge (cairosvg proof: ink at 837.8/838),
+    # clipping "stock bed_mesh" off the canvas. Same words, rebalanced.
     svg.append('<g font-size="11" fill="#475569">'
                '<text x="%d" y="%d">solid green = inside a silhouette · pale '
-               'green = added by the margin · hollow = not probed, its height is '
-               'reconstructed from the probed cells and handed to stock bed_mesh'
+               'green = added by the margin · hollow = not probed'
                '</text>' % (MARGIN_L, H - 22)
-               + '<text x="%d" y="%d">red dashed = the adaptive bounding box'
-               '</text></g>' % (MARGIN_L, H - 8))
+               + '<text x="%d" y="%d">red dashed = the adaptive bounding box · '
+               'unprobed heights are reconstructed from the probed cells and '
+               'handed to stock bed_mesh</text></g>' % (MARGIN_L, H - 8))
     svg.append('</svg>')
 
     with open(out, "w") as fh:
