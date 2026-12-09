@@ -6,7 +6,7 @@
 
 Stock `BED_MESH_CALIBRATE ADAPTIVE=1` probes the **bounding box** of your objects.
 On a large bed with a part in a corner, most of that calibration is wasted on empty space.
-MaskMesh instead probes only the points **within your object's silhouette**, then reconstructs a standard rectangular mesh.
+MaskMesh is a Klipper plugin that probes only the points **within your object's silhouette**, skips the rest, then reconstructs a standard rectangular mesh for compatibility.
 
 **[Key Features](#key-features)** • [Stock Adaptive Mesh vs. MaskMesh](#stock-adaptive-mesh-vs-maskmesh) • [Install](#install) • [Is it working?](#is-it-working) • [Commands](#commands) • [Troubleshooting](#troubleshooting) • [Appendix](#appendix)
 
@@ -35,9 +35,12 @@ MaskMesh instead probes only the points **within your object's silhouette**, the
 
 ### Prerequisites
 
-Add `[exclude_object]` to your `printer.cfg`, and use a slicer that emits `EXCLUDE_OBJECT_DEFINE` lines (OrcaSlicer: enable "send exclude objects with G-code"; Cura emits them by default).
+The same requirements as stock klipper adaptive bed mesh and cancel object support.
 
-Note: Delta kinematic 3D printers are not supported.
+- Add `[exclude_object]` to your `printer.cfg`
+- Ensure `EXCLUDE_OBJECT_DEFINE` is enabled in your slicer (Most slicers, including OrcaSlicer and Cura, emit them by default for Klipper printers).
+
+Note: Delta kinematics and Bed Scanner probes are not supported.
 
 ### Installing
 
@@ -56,12 +59,13 @@ Then add this line to `printer.cfg`:
 ```ini
 [include maskmesh/mask_mesh_settings.cfg]
 ```
+Modify your print start macro to call `BED_MESH_CALIBRATE ADAPTIVE=1` if not already configured.
 
 Restart Klipper after adding it.
 
 ### Updating
 
-The registered update manager pulls the clone and restarts Klipper. It covers files that are already installed; if a release **adds** a shipped file, run `install.sh` once more so it can create the new symlink (this release adds `first_layer.py`). A manual `git pull` needs a Klipper **service** restart — `FIRMWARE_RESTART` re-runs startup in the same process and does not re-import changed Python modules.
+The Mask Mesh install adds an entry to the moonraker update manager to keep it up to date.
 
 ```ini
 [update_manager maskmesh]
@@ -78,27 +82,27 @@ managed_services: klipper
 sudo -u klipper ./install.sh uninstall
 ```
 
-Remove `[include maskmesh/mask_mesh_settings.cfg]` after uninstalling. A Moonraker registration added at install is removed by uninstall itself; if you added the `[update_manager maskmesh]` section manually, delete it yourself.
+Remove `[include maskmesh/mask_mesh_settings.cfg]` after uninstalling.
 
 ## How to use `mask_mesh_settings.cfg`
 
-> **Note:** For ease of use and understanding, all MaskMesh configuration is contained inside of `mask_mesh_settings.cfg`. Any change you wish to make to masking specifically can be found here, and takes effect on a firmware restart.
+> **Note:** All MaskMesh configuration is contained inside of `mask_mesh_settings.cfg`. Masking changes can be found here, and takes effect on a firmware restart.
 
 - Masking:
-  - `mask_enable:` The master switch, shipped `True`. Set it to `False` and every calibrate runs the stock full-bed mesh — the quickest way to A/B MaskMesh against stock.
-- Object source — which rule decides whether a probe point touches your print:
-  - `object_source:` Commented out in the shipped file, which means `polygon` (what MaskMesh has always done). Uncomment to choose one of the four below.
-    - `polygon` — Probes inside the shapes your slicer drew. Works on any annotated file.
-    - `footprint` — Probes where the plastic actually lay on layer 1. Saves the most probes on bridges, overhangs, and tapered parts; only while printing a file.
-    - `island-bbox` — One rectangle per connected blob of contact. Boxier coverage, useful mostly for diagnostics; can match stock on long diagonal parts.
-    - `hybrid` — Probes where both rules agree. Fewest probes that never leave the slicer's shapes; matches `footprint` on cleanly annotated files.
-    If the first layer can't be read, every derived mode falls back to `polygon` — the shipped, real-device-verified path — and says why on the status line (`source=polygon (fallback: ...)`). Polygon probes the projection only, so brim/raft contact outside the slicer's shapes is not measured; the fallback never probes the whole bed. Prints sliced **by object** (sequential) are refused for derived modes: one layer-1 window only contains the first-printed object, so the witness refuses derived masking and the mode falls back to `polygon`, which is built from every defined object and still masks the whole plate.
-- Margin — cells near an object's edge get probed too; everything else is reconstructed from them:
+  - `mask_enable:` Defaults to `True`. Set it to `False` stock Klipper behavior.
+- Object source — defines the masking method:
+  - `object_source:` Commented out in the shipped file, and uses the default mode. Uncomment to choose one of the four below.
+    - `polygon` — Probes any point within the silhouette shape of the object. Best compatibility, saves probes on non square/round objects or spaced out objects. 
+    - `footprint` — Probes any point within the first layer of the objects. Saves probes on bridges, overhangs, and tapered parts in addition to the benefits of polygon. Can be throw off by large brims, distant purge lines, or other non-object geometry.
+    - `island-bbox` — One rectangle per footprint of contact. Boxier coverage, useful mostly for diagnostics; can match stock on long diagonal parts.
+    - `hybrid` — Probes where both polygon and footprint align. Fewest probes that matches `footprint` on cleanly annotated files without its disadvantages.
+> **Note:** If the first layer can't be read, or print **by object** is used, footprint, hybrid, and island-bbox fall back to `polygon` method.
+- Margin — adds additional probes near an object's edge; everything else is reconstructed:
   - `mask_margin_factor:` How wide that extra ring is, as a fraction of probe spacing. By default this value is `0.5`; raise it for more probes, lower it for fewer.
   - `mask_margin_cap:` The ring's ceiling, in millimeters. By default this value is `25.0`, so a coarse mesh doesn't probe far across empty bed.
-  - `mask_margin:` Shipped commented out; uncomment to pin a fixed ring distance and bypass the auto rule (and its cap) entirely.
-  - `verbose:` By default `True`: each calibrate echoes what it kept to the console. `MASKMESH_STATUS` reports the same facts on demand either way.
-- Do not edit the `BED_MESH_CALIBRATE` macro at the bottom of the file — it is what hands the live object shapes to meshing, and removing it disables masking no matter what the settings above say.
+  - `mask_margin:` Uncomment to pin a fixed distance and bypass the auto method (and its cap).
+  - `verbose:` By default `True`: each calibrate echoes what it kept to the console. `MASKMESH_STATUS` reports the same facts.
+- Do not edit the `BED_MESH_CALIBRATE` macro at the bottom of the file — it is what hands the live object shapes to meshing, and removing it disables masking.
 
 ## Is it working?
 
@@ -110,7 +114,7 @@ klipper=fe4eb8659a known_good=True
 last calibrate: masked=True kept=8/49 source=polygon
 ```
 
-`kept=8/49` is how many cells were actually probed; the rest were reconstructed at the derived margin. `source=` is which object rule actually ran — a derived mode that fell back reports what ran, never the configured word, and no object rule at all reports `source=none`. With a derived source the line also carries the contact-island count, e.g. `source=footprint islands=2`. A `— <reason>` suffix on that last line says why a calibrate reverted to the native adaptive bbox (stock probing every cell of it).
+`kept=8/49` is how many cells were probed; the rest were reconstructed. `source=` is which object rule ran — a derived mode that fell back reports the fallback method, if no object rule is used it reports `source=none`.
 
 ## Commands
 
@@ -118,7 +122,7 @@ last calibrate: masked=True kept=8/49 source=polygon
 |---|---|
 | `MASKMESH_STATUS` | Shows whether masking is on, which Klipper version is covered, and what the last calibrate actually did |
 | `MASKMESH_SET POLYGONS=...` | Sets shapes manually — inspection/debug only: on stock bed_mesh masking always follows the live `[exclude_object]` verdict, so hand-set polygons never drive it alone (see configuration.md) |
-| `BED_MESH_CALIBRATE ADAPTIVE=1` | Calls the MaskMesh adaptive mesh. A bare `BED_MESH_CALIBRATE` stays stock full-bed meshing |
+| `BED_MESH_CALIBRATE ADAPTIVE=1` | Calls the MaskMesh adaptive mesh. A bare `BED_MESH_CALIBRATE` calls stock full-bed meshing |
 
 ## Troubleshooting
 
