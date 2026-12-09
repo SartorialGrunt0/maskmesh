@@ -206,8 +206,8 @@ reason derives immediately) the same line ends `— mask_enable is False
 (stock meshing)`. After your first real calibrate the
 same line reports `masked=True kept=<n>/<total>` with the margin used. A masked line with an
 unexpected reason suffix (or `masked=False` after a print with objects defined)
-means masking chose a full-grid fallback — the reason tells you which, and
-`grep mask_mesh klippy.log` gives the detail.
+means masking chose an unmasked fallback (native adaptive bbox) — the reason
+tells you which, and `grep mask_mesh klippy.log` gives the detail.
 
 ## Opting out without uninstalling
 

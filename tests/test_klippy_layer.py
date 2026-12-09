@@ -922,23 +922,24 @@ def test_hybrid_brim_is_trimmed_by_the_and(tmp_path):
     assert any('containment' in m and 'AND' in m for m in msgs)
 
 
-def test_footprint_unavailable_first_layer_probes_full_grid(tmp_path):
-    # footprint contact can lie OUTSIDE the projection polygons (brim/
-    # raft), so polygon is NOT a safe fallback for it — silently probing
-    # fewer cells than the configured mode is exactly what the repo's
-    # fail-loud law forbids. The full grid measures every cell.
-    mm, pm, msgs = _run_source(tmp_path, 'footprint', '', [ARCH_POLY])
-    assert len(pm.probe_helper.points or []) == len(pm.base)
+def test_footprint_unavailable_first_layer_falls_back_to_polygon(tmp_path):
+    # Unified policy (2026-12-08): EVERY derived mode falls back to the
+    # polygon source when layer 1 cannot be read — polygon is the shipped,
+    # real-device-verified path, so a derived failure returns to it rather
+    # than to the maximal native adaptive bbox. The fallback is loud and
+    # carries the brim caveat (polygon probes the projection only).
+    mm, pm, msgs = _run_source(tmp_path, 'footprint', '', [BLOB_POLY])
+    assert len(pm.probe_helper.points or []) == 9      # polygon blob
     run = mm.get_status(0)
-    assert run['masked'] is False
-    assert run['source'] == 'none'
-    assert any('no print file loaded' in m and 'full grid' in m
-               for m in msgs)
+    assert run['masked'] is True and run['source'] == 'polygon'
+    assert 'no print file loaded' in (run['source_note'] or '')
+    assert any('brim/raft contact outside' in m for m in msgs)
 
 
 def test_hybrid_unavailable_first_layer_falls_back_to_polygon(tmp_path):
-    # hybrid = footprint AND polygon, so polygon IS a superset of it:
-    # this fallback can only add coverage and stays masked.
+    # Same unified fallback as footprint/island-bbox (2026-12-08): every
+    # derived mode returns to the polygon source when layer 1 cannot be
+    # read. hybrid = footprint AND polygon, so polygon is a superset here.
     mm, pm, msgs = _run_source(tmp_path, 'hybrid', '', [BLOB_POLY])
     assert len(pm.probe_helper.points or []) == 9      # polygon blob
     run = mm.get_status(0)
@@ -959,9 +960,10 @@ def test_unparsable_file_falls_back_to_polygon(tmp_path):
     assert mm._last_run['source'] == 'polygon'
 
 
-def test_derived_floor_still_degrades_to_full_grid(tmp_path):
+def test_derived_floor_still_degrades_to_native_adaptive_bbox(tmp_path):
     # two contact cells, margin pinned 0 so growth cannot save it ->
-    # the same (<3) full-grid law as the polygon path, stamped source
+    # the same (<3) law as the polygon path: degrade to the native
+    # adaptive bbox (stock probes every cell), stamped source
     gcode = _write_gcode(tmp_path, [";LAYER_CHANGE",
                                     "G1 X45 Y50 F5000",
                                     "G1 X55 Y50 E0.5 F1200",
@@ -1007,10 +1009,11 @@ def test_derived_path_yields_to_reactor(tmp_path, monkeypatch):
     assert len(pm.probe_helper.points or []) == 8      # result unchanged
 
 
-def test_derived_pause_abort_falls_back_to_polygon(tmp_path, monkeypatch):
-    # A persistent tick raise (pause during cancel) aborts BOTH the
-    # derived pass and the polygon retry: masking disables to the full
-    # grid, never crashes the calibrate.
+def test_persistent_tick_raise_disables_to_native_adaptive_bbox(tmp_path, monkeypatch):
+    # A persistent tick raise (pause during cancel) aborts the derived
+    # pass AND the polygon retry: masking disables to the native
+    # adaptive bbox, never crashes the calibrate. Mode-independent —
+    # every derived mode attempts the polygon fallback first.
     monkeypatch.setattr(mm_mod.fl, 'TICK_WORK', 8)
     class _Cancel(Exception):
         pass
@@ -1023,7 +1026,7 @@ def test_derived_pause_abort_falls_back_to_polygon(tmp_path, monkeypatch):
                                [ARCH_POLY])
     assert mm.get_status(0)['masked'] is False
     assert mm.get_status(0)['source'] == 'none'
-    assert any('full grid' in m for m in msgs)
+    assert any('native adaptive bbox' in m for m in msgs)
 
 
 def test_hybrid_inloop_derived_failure_uses_polygon(tmp_path, monkeypatch):
@@ -1040,23 +1043,15 @@ def test_hybrid_inloop_derived_failure_uses_polygon(tmp_path, monkeypatch):
     assert any('polygon source used' in m for m in msgs)
 
 
-def test_derived_pause_abort_full_grid_for_footprint(tmp_path, monkeypatch):
-    # footprint's contact can be outside the polygons, so its fallback is
-    # the full grid (masking disabled), never the polygon subset.
-    monkeypatch.setattr(mm_mod.fl, 'TICK_WORK', 8)
-    class _Cancel(Exception):
-        pass
-    def boom(self):
-        def tick():
-            raise _Cancel()
-        return tick
-    monkeypatch.setattr(mm_mod.MaskMesh, '_yield_tick', boom)
-    mm, pm, msgs = _run_source(tmp_path, 'footprint', _arch_gcode(tmp_path),
-                               [ARCH_POLY])
-    assert mm.get_status(0)['masked'] is False
-    assert mm.get_status(0)['source'] == 'none'
-    assert any('full grid' in m for m in msgs)
-    assert len(pm.probe_helper.points or []) == len(pm.base)
+def test_island_bbox_unavailable_falls_back_to_polygon(tmp_path):
+    # The third derived mode obeys the same unified fallback (2026-12-08):
+    # island-bbox with no readable layer 1 returns to the polygon source
+    # and stays masked, rather than probing the whole native bbox.
+    mm, pm, msgs = _run_source(tmp_path, 'island-bbox', '', [BLOB_POLY])
+    assert len(pm.probe_helper.points or []) == 9      # polygon blob
+    run = mm.get_status(0)
+    assert run['masked'] is True and run['source'] == 'polygon'
+    assert 'no print file loaded' in (run['source_note'] or '')
 
 
 # --- review-round pins (2026-12-08) -----------------------------------
@@ -1081,15 +1076,20 @@ def _by_object_gcode(tmp_path, starts=("a",)):
 
 def test_by_object_print_refuses_derived_source(tmp_path):
     # One contiguous layer-1 window holds only the first-printed
-    # object's contact. Derived masking would silently leave objects
-    # 2..N unprobed (measured: a real 3-object slice kept 3/49), so the
-    # mode must refuse loudly -> full grid.
+    # object's contact, so the DERIVED source is refused (witness: the
+    # layer-1 window sees 1 of 2 object starts). Unified fallback: the
+    # mode returns to the polygon source — built from ALL defined
+    # objects — so the print still gets a mask covering every object
+    # instead of a whole-bbox probe (measured: a real 3-object slice
+    # kept 3/49 under derived masking).
     mm, pm, msgs = _run_source(tmp_path, 'footprint',
                                _by_object_gcode(tmp_path), [LEGS_A, LEGS_B])
     run = mm.get_status(0)
-    assert run['masked'] is False and run['source'] == 'none'
-    assert 'covers 1 of 2 objects' in (run['reason'] or '')
-    assert len(pm.probe_helper.points or []) == len(pm.base)
+    assert run['masked'] is True and run['source'] == 'polygon'
+    assert 'covers 1 of 2 objects' in (run['source_note'] or '')
+    points = pm.probe_helper.points or []
+    assert len(points) == 6                      # both legs, polygon
+    assert {round(p[0]) for p in points} == {50, 200}   # no object dropped
 
 
 def test_by_layer_multi_object_still_derives(tmp_path):
@@ -1109,8 +1109,8 @@ def test_inloop_fallback_after_success_is_polygon_not_keyerror(
     # (pause/cancel) used to set source='polygon' while leaving fp_mem
     # from the previous pass, so the containment block raised
     # KeyError('polygon') out of start_probe and killed the calibrate.
-    # hybrid is the mode that still falls back to polygons, so the stale
-    # state has to be cleared on THAT path.
+    # Every derived mode falls back to polygon (2026-12-08), so the
+    # stale derived state has to be cleared on that path.
     real = mm_mod.fl.derived_masks
     calls = {"n": 0}
 

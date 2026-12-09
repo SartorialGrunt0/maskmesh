@@ -33,7 +33,8 @@ shipped in this release as the opt-in `object_source` modes (default `polygon`;
 `scripts/corpus_report.py --object-source` is the measurement instrument).
 Limitation on record: prints sliced **by object** (sequential) are refused for
 the derived modes — one layer-1 window only contains the first-printed object's
-contact, so the mode falls back to the full grid and says so.
+contact, so the witness refuses derived masking and the mode falls back to the
+polygon source (which masks every defined object), and says so.
 
 ## Margin: derived, and what it costs
 

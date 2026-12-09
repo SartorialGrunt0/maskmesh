@@ -11,8 +11,8 @@
 #   bmc.set_adaptive_mesh  — capture the adaptive verdict (pass-through)
 #   pm.generate_points     — the mask: re-issue kept points via the
 #                            PUBLIC probe_helper.update_probe_points
-#   bmc.probe_finalize     — expand kept z's back to full-grid length so
-#                            stock's zip/length/isclose checks run whole
+#   bmc.probe_finalize     — expand kept z's back to base-lattice length
+#                            so stock's zip/length/isclose checks run whole
 #
 # Policy: any seam surprise = config.error at startup. A silently-inert
 # masking feature is the one unacceptable outcome (the KAMP lesson).
@@ -345,12 +345,13 @@ class MaskMesh:
             self._gcmd.respond_info("mask_mesh: " + msg)
 
     def _disable(self, reason, total=0, kept=None):
-        # every full-grid fallback records WHY, and the REAL grid size,
+        # every unmasked fallback records WHY, and the REAL grid size,
         # with kept = cells actually probed — EVERY _disable path lets
-        # stock probe the whole grid, so the default is kept=total
-        # (round-2: kept=0/16 on a round bed read as 'probed nothing'
-        # and the <3-cell row contradicted its own 'full grid probed'
-        # reason); a disabled run derives no margin.
+        # stock probe its whole native lattice, so the default is
+        # kept=total (round-2: kept=0/16 on a round bed read as 'probed
+        # nothing' and the <3-cell row contradicted its own 'native
+        # adaptive bbox probed' reason); a disabled run derives no
+        # margin.
         self._last_run = {'masked': False, 'kept': total if kept is None
                           else kept, 'total': total, 'reason': reason,
                           'source': 'none'}
@@ -388,9 +389,8 @@ class MaskMesh:
         print-start macro while the file sits on disk, and the parser
         stops at end-of-layer-1. Any failure returns
         (None, reason, starts): the caller applies the fallback policy
-        (hybrid -> polygon, a superset of its AND; footprint/island-bbox
-        -> full grid, because polygon can DROP out-of-projection
-        contact those modes exist to probe)."""
+        (EVERY derived mode -> polygon source, the shipped and
+        real-device-verified path; see _derivation_failure)."""
         if fl is None:
             return (None, "first_layer module missing (re-run install.sh)",
                     frozenset())
@@ -440,8 +440,8 @@ class MaskMesh:
                     reason = "calibrate ran non-adaptive (pass ADAPTIVE=1 to mask)"
             else:
                 reason = "no object polygons available"
-            # full-grid fallback: stock probes EVERY cell, so 'kept' is the
-            # real probed count — kept=0 read as 'probed nothing' (README
+            # stock-probes-everything fallback: 'kept' is the real
+            # probed count — kept=0 read as 'probed nothing' (README
             # law: kept = cells actually probed)
             self._last_run = {'masked': False, 'kept': len(base),
                               'total': len(base), 'reason': reason}
@@ -488,7 +488,6 @@ class MaskMesh:
         islands_n = None
         fp_mem = segs = None
         poly_mem = None
-        fallback_reason = None
         derived_detail = None
         if source != 'polygon':
             segs, why, starts = self._layer1_segments()
@@ -507,11 +506,8 @@ class MaskMesh:
                            " (by-object/sequential print?)"
                            % (len(starts), n_objs))
             if segs is None:
-                source, fallback_reason = self._derivation_failure(
-                    configured_source, why, len(base))
-                if source is None:
-                    return
-                source_note = "fallback: %s" % fallback_reason
+                source = self._derivation_failure(configured_source, why)
+                source_note = "fallback: %s" % why
         membership = path = None
         for _ in range(3):
             if source == 'polygon':
@@ -523,8 +519,9 @@ class MaskMesh:
                     forced = mg.ensure_min_coverage(membership, xs, ys,
                                                     polys, margin, tick=step)
                 except Exception as exc:   # pause/cancel during the pass
-                    self._disable("mask membership aborted (%s) — full grid"
-                                  " probed" % exc, total=len(base))
+                    self._disable("mask membership aborted (%s) — native"
+                                  " adaptive bbox probed" % exc,
+                                  total=len(base))
                     return
                 if forced:
                     self._respond("min-coverage: %d nearest cell(s) kept"
@@ -543,22 +540,19 @@ class MaskMesh:
                     fp_mem, hy_mem, dinfo = fl.derived_masks(
                         xs, ys, segs, polys, margin, tick=self._yield_tick())
                 except Exception as exc:   # incl. pause-during-cancel
+                    # same policy as a derivation failure: return to the
+                    # proven polygon path rather than the maximal one;
+                    # stale derived state must not leak into the polygon
+                    # pass (the round-3 KeyError('polygon') regression)
                     note = "derived masks failed (%s)" % exc
-                    if configured_source == 'hybrid':
-                        # polygon is a superset of hybrid's AND — safe
-                        self._respond("object_source 'hybrid': %s -"
-                                      " polygon source used" % note)
-                        source = 'polygon'
-                        source_note = "fallback: %s" % note
-                        fallback_reason = source_note
-                        fp_mem = poly_mem = islands_n = None
-                        derived_detail = None
-                        path = None
-                        continue
-                    self._disable("object_source '%s': %s — full grid probed"
-                                  % (configured_source, note),
-                                  total=len(base))
-                    return
+                    self._respond("object_source '%s': %s — polygon"
+                                  " source used" % (configured_source, note))
+                    source = 'polygon'
+                    source_note = "fallback: %s" % note
+                    fp_mem = poly_mem = islands_n = None
+                    derived_detail = None
+                    path = None
+                    continue
                 membership = {"footprint": fp_mem, "hybrid": hy_mem,
                               "island-bbox": dinfo["bbox_mem"]}[source]
                 poly_mem = dinfo.get("poly_mem")
@@ -576,16 +570,11 @@ class MaskMesh:
             margin *= 1.5
         if len(path or []) < 3:
             # update_probe_points(min_points=3) would fail the whole
-            # calibrate with a config error — degrade to full grid,
-            # loudly, instead
-            if fallback_reason is not None:
-                self._disable("object_source '%s': %s — full grid probed,"
-                              " every cell measured"
-                              % (configured_source, fallback_reason),
-                              total=len(base))
-                return
+            # calibrate with a config error — degrade to the native
+            # adaptive bbox (stock probes every cell of it), loudly.
             self._disable("mask selected %d cells (<3) after margin growth —"
-                          " full grid probed, every cell measured" % len(path or []),
+                          " native adaptive bbox probed, every cell"
+                          " measured" % len(path or []),
                           total=len(base))
             self._stamp_source(source, islands_n, source_note)
             return
@@ -617,8 +606,8 @@ class MaskMesh:
         plan = mg.build_fill_plan(base, membership, path, xs, ys)
         if len(plan['path']) == len(base):
             # mask keeps everything: stock path, stock finalize — still
-            # record WHY nothing was masked (fail-loud law: every full-grid
-            # outcome explains itself in MASKMESH_STATUS)
+            # record WHY nothing was masked (fail-loud law: every
+            # unmasked outcome explains itself in MASKMESH_STATUS)
             self._last_run = {'masked': False, 'kept': len(base),
                               'total': len(base),
                               'reason': "mask kept every lattice cell"}
@@ -662,28 +651,24 @@ class MaskMesh:
                         " ".join("%.1f,%.1f" % (p[0], p[1])
                                  for p in plan['path'])))
 
-    def _derivation_failure(self, configured, why, total):
+    def _derivation_failure(self, configured, why):
         """Fallback policy for a derived source that could not run.
 
-        hybrid -> polygon: hybrid is footprint AND polygon, so polygon
-        is a SUPERSET of it and the fallback can only ADD coverage.
-        footprint / island-bbox -> FULL GRID: their contact can lie
-        OUTSIDE the projection polygons (brim/raft), so falling back to
-        polygon would silently probe FEWER cells than the configured
-        mode — the fail-loud law forbids that.
+        EVERY derived mode falls back to the polygon source: polygon is
+        the shipped, real-device-verified behavior, so a failure in the
+        new derived path returns to the proven path rather than to the
+        maximal one (the native adaptive bbox). The fallback is loud and
+        carries the brim caveat — polygon probes the projection, so
+        brim/raft contact OUTSIDE the objects is not measured (the Q1
+        brim question, made visible, never decided silently).
 
-        Returns (source, note); source is None when masking was disabled
-        (stock probes the full grid).
+        Returns 'polygon'; the caller records the reason as source_note.
         """
-        if configured == 'hybrid':
-            self._respond("object_source 'hybrid': first layer unavailable"
-                          " (%s) — polygon source used (superset of hybrid)"
-                          % why)
-            return 'polygon', why
-        self._disable("object_source '%s': %s — full grid probed"
-                      " (polygon could drop contact this mode keeps)"
-                      % (configured, why), total=total)
-        return None, None
+        self._respond("object_source '%s': first layer unavailable"
+                      " (%s) — polygon source used (projection only;"
+                      " brim/raft contact outside the objects is not"
+                      " probed)" % (configured, why))
+        return 'polygon'
 
     def _stamp_source(self, source, islands_n, source_note):
         # every post-resolution outcome says which source RAN — the
