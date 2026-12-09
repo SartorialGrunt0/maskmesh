@@ -78,13 +78,15 @@ The guarantee of the derived rule: every part edge has a probe within
 
 Order of operations inside `_apply_mask`:
 
-1. Full-grid fallbacks, each recording **why** plus the real grid size:
+1. Unmasked (native adaptive bbox) fallbacks, each recording **why** plus the real grid size:
    `mask_enable` false · non-adaptive calibrate · no polygons · rapid_scan ·
    manual method · faulty regions (`pm.substitutes`) · round bed · grid smaller
    than 4 points · every polygon outside the lattice box.
 2. Membership at the effective margin, then the **minimum-coverage floor**
    (`ensure_min_coverage`): an object sitting entirely between lattice points
-   keeps its nearest cell, checked per object.
+   keeps its nearest cell, checked per object. A pause or cancel that aborts
+   the pass disables to the native adaptive bbox **loudly**, recording the
+   reason (`mask membership aborted …`).
 3. Margin-growth loop: fewer than 3 kept cells → grow the margin ×1.5 and retry
    (up to 3 attempts). Still under 3 → degrade to the native adaptive bbox
    **loudly**, because `update_probe_points(min_points=3)` would otherwise fail

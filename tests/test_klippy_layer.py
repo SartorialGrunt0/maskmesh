@@ -398,8 +398,8 @@ def test_round_bed_disables_masking_loudly(caplog):
 
 
 def test_disable_reasons_surface_in_status():
-    # every full-grid fallback must answer "why was nothing masked?"
-    # through MASKMESH_STATUS, not just the log
+    # every unmasked (native adaptive bbox) fallback must answer "why was
+    # nothing masked?" through MASKMESH_STATUS, not just the log
     def status_text(mm):
         g = FakeGcmd()
         mm.cmd_MASKMESH_STATUS(g)
@@ -522,7 +522,7 @@ def test_status_reports_last_completed_calibrate():
     assert st['total'] == len(pm.base)
 
 
-def test_full_grid_passthrough_when_all_kept():
+def test_kept_every_cell_passthrough():
     big = json.dumps([[[-100.0, -100.0], [500.0, -100.0],
                        [500.0, 500.0], [-100.0, 500.0], [-100.0, -100.0]]])
     mm, pm, bmc = make()
@@ -532,7 +532,7 @@ def test_full_grid_passthrough_when_all_kept():
     pm.probe_helper.points = stock
     mm._apply_mask(pm)
     assert pm.probe_helper.points == stock       # untouched
-    # fail-loud law: EVERY full-grid outcome explains itself in status
+    # fail-loud law: EVERY unmasked outcome explains itself in status
     run = mm._last_run
     assert run and not run['masked']
     assert run['kept'] == run['total'] > 0
@@ -616,10 +616,14 @@ def test_lt3_kept_records_kept_not_zero():
     assert run['masked'] is False
     assert run['total'] == len(pm.base)
     # kept counts PROBES (every cell); the SELECTED count lives in the
-    # reason text only (round-2: kept=1 vs 'full grid probed' contradicted
-    # the universal kept=actually-probed law)
+    # reason text only (round-2: kept=1 while the reason claimed the whole
+    # grid was probed contradicted the universal kept=actually-probed law)
     assert run['kept'] == run['total']
     assert run['reason'].startswith("mask selected 1 cells (<3)")
+    # L5: the disable WORDING is pinned, not just its prefix - a
+    # regression back to 'full grid probed' must fail here (wording law)
+    assert run['reason'].endswith("native adaptive bbox probed, every"
+                                  " cell measured")
 
 
 def test_mismatch_kept_counts_real_probes():
@@ -747,7 +751,7 @@ def test_stale_adaptive_request_resets_on_bare_calibrate():
     assert mm._last_run['reason'].startswith("calibrate ran non-adaptive")
 
 
-def test_full_grid_fallback_reason_reaches_log_and_verbose_echo(caplog):
+def test_unmasked_fallback_reason_reaches_log_and_verbose_echo(caplog):
     # round-2 F3: the early-return fallback was silent on BOTH surfaces
     # while installation.md promises 'grep mask_mesh klippy.log gives the
     # detail'; _disable logged via _respond — mirror it. verbose defaults
@@ -762,6 +766,24 @@ def test_full_grid_fallback_reason_reaches_log_and_verbose_echo(caplog):
     pm.start_probe(cal)
     resp = "".join(cal.get('_responses') or [])
     assert "calibrate ran non-adaptive" in resp
+
+
+def test_precheck_disable_clears_previous_run_margin():
+    # review-round-4 A-4/L4: a pre-check disable (masking never engaged)
+    # runs BEFORE any margin is derived, so it must clear the PREVIOUS
+    # masked run's margin - "a disabled run derives no margin, so a
+    # stale margin is never attributed to it" (how-it-works law).
+    mm, pm, bmc = make()
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+    mm._adaptive = True
+    pm.probe_helper.points = _serpentine(pm.base, XS, YS)
+    mm._apply_mask(pm)                     # run 1: masked, derives margin
+    assert mm._last_run['masked'] is True
+    assert mm._last_margin is not None
+    mm._adaptive = False                   # run 2: bare -> pre-check disable
+    mm._apply_mask(pm)
+    assert mm._last_run['masked'] is False
+    assert mm._last_margin is None         # the fix: no stale margin
 
 
 # ---------------------------------------------------------------------
@@ -932,6 +954,7 @@ def test_footprint_unavailable_first_layer_falls_back_to_polygon(tmp_path):
     assert len(pm.probe_helper.points or []) == 9      # polygon blob
     run = mm.get_status(0)
     assert run['masked'] is True and run['source'] == 'polygon'
+    assert run['reason'] is None          # masked fallback carries no reason
     assert 'no print file loaded' in (run['source_note'] or '')
     assert any('brim/raft contact outside' in m for m in msgs)
 
@@ -944,6 +967,7 @@ def test_hybrid_unavailable_first_layer_falls_back_to_polygon(tmp_path):
     assert len(pm.probe_helper.points or []) == 9      # polygon blob
     run = mm.get_status(0)
     assert run['masked'] is True and run['source'] == 'polygon'
+    assert run['reason'] is None          # masked fallback carries no reason
     assert 'no print file loaded' in (run['source_note'] or '')
     g = FakeGcmd()
     mm.cmd_MASKMESH_STATUS(g)
@@ -974,6 +998,22 @@ def test_derived_floor_still_degrades_to_native_adaptive_bbox(tmp_path):
     assert mm.get_status(0)['masked'] is False
     assert '(<3)' in mm._last_run['reason']
     assert mm._last_run['source'] == 'footprint'
+
+
+def test_fallback_to_polygon_that_yields_lt3_disables_loudly(tmp_path):
+    # review-round-4 M1/B-3: the derived->polygon fallback does NOT
+    # guarantee masking. If the polygon source itself yields <3 cells,
+    # the run disables to the native adaptive bbox; status carries BOTH
+    # the fallback note AND the <3 reason, and source is re-stamped to
+    # what RAN (polygon), never 'none'.
+    tiny = [[[99.0, 99.0], [101.0, 99.0], [101.0, 101.0],
+             [99.0, 101.0], [99.0, 99.0]]]
+    mm, pm, msgs = _run_source(tmp_path, 'footprint', '', tiny, margin=0.0)
+    run = mm.get_status(0)
+    assert run['masked'] is False
+    assert run['source'] == 'polygon'          # re-stamped, not 'none'
+    assert '(<3)' in run['reason']
+    assert 'fallback: no print file loaded' in (run['source_note'] or '')
 
 
 def test_status_line_reports_source_and_islands(tmp_path):
@@ -1043,6 +1083,23 @@ def test_hybrid_inloop_derived_failure_uses_polygon(tmp_path, monkeypatch):
     assert any('polygon source used' in m for m in msgs)
 
 
+def test_footprint_inloop_derived_failure_uses_polygon(tmp_path, monkeypatch):
+    # review-round-4 M3: the in-loop derived_masks fallback is UNIFORM
+    # across derived modes - footprint (not just hybrid) returns to the
+    # polygon source when derived_masks raises mid-pass (pause/cancel).
+    # Pins the changed branch for a NON-hybrid mode, and (L1) that the
+    # in-loop fallback carries the SAME brim caveat as parse-time.
+    def boom(*a, **k):
+        raise RuntimeError("derived exploded")
+    monkeypatch.setattr(mm_mod.fl, 'derived_masks', boom)
+    mm, pm, msgs = _run_source(tmp_path, 'footprint', _arch_gcode(tmp_path),
+                               [BLOB_POLY])
+    run = mm.get_status(0)
+    assert run['masked'] is True and run['source'] == 'polygon'
+    assert any('polygon source used' in m for m in msgs)
+    assert any('brim/raft contact outside' in m for m in msgs)
+
+
 def test_island_bbox_unavailable_falls_back_to_polygon(tmp_path):
     # The third derived mode obeys the same unified fallback (2026-12-08):
     # island-bbox with no readable layer 1 returns to the polygon source
@@ -1051,6 +1108,7 @@ def test_island_bbox_unavailable_falls_back_to_polygon(tmp_path):
     assert len(pm.probe_helper.points or []) == 9      # polygon blob
     run = mm.get_status(0)
     assert run['masked'] is True and run['source'] == 'polygon'
+    assert run['reason'] is None          # masked fallback carries no reason
     assert 'no print file loaded' in (run['source_note'] or '')
 
 
@@ -1086,6 +1144,7 @@ def test_by_object_print_refuses_derived_source(tmp_path):
                                _by_object_gcode(tmp_path), [LEGS_A, LEGS_B])
     run = mm.get_status(0)
     assert run['masked'] is True and run['source'] == 'polygon'
+    assert run['reason'] is None          # masked fallback carries no reason
     assert 'covers 1 of 2 objects' in (run['source_note'] or '')
     points = pm.probe_helper.points or []
     assert len(points) == 6                      # both legs, polygon

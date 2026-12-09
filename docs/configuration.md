@@ -107,6 +107,7 @@ Each records its reason, so `MASKMESH_STATUS` always explains itself:
 | round bed (`mesh_radius`) | `round bed (lattice is not a full rectangle; cells could be probed off-bed)` |
 | lattice under 4 points | `grid too small` |
 | polygons all outside the mesh area | `all polygons outside the mesh area (stale defines or bad coords?)` |
+| membership pass aborted (pause/cancel mid-pass) | `mask membership aborted (<error>) — native adaptive bbox probed` |
 | fewer than 3 cells survive margin growth | `mask selected N cells (<3) after margin growth — native adaptive bbox probed, every cell measured` |
 | mask keeps every cell | `mask kept every lattice cell` |
 | probed count ≠ plan | `finalize length mismatch — raw passthrough to stock` |
@@ -115,10 +116,12 @@ Derived `object_source` modes have one fallback shape, loud: they return to the
 **polygon source** and keep masking. Polygon is the shipped, real-device-verified
 path, so a derived failure (unreadable layer 1, missing file, a **by-object**
 sequential slice) goes back to it rather than to the maximal native adaptive
-bbox. The status line reads `source=polygon (fallback: <why>)`; the calibrate is
-`masked=True`, so it has no `— <reason>` suffix. Polygon probes the projection
-only, so brim/raft contact outside the slicer's shapes is not measured — the
-fallback never probes the whole bed.
+bbox. The status line reads `source=polygon (fallback: <why>)`. As long as the
+polygon source carries the run the calibrate stays `masked=True` with no
+`— <reason>` suffix; if the polygon source itself cannot carry it (fewer than 3
+cells surviving, say), the run disables instead and the suffix appears (below).
+Polygon probes the projection only, so brim/raft contact outside the slicer's
+shapes is not measured — the fallback never probes the whole bed.
 
 This also covers prints sliced **by object** (sequential): the parser captures
 one contiguous layer-1 window, which contains only the first-printed object's
@@ -126,10 +129,14 @@ contact, so the witness refuses derived masking with `first layer covers N of M
 objects (by-object/sequential print?)`. The polygon fallback is built from every
 defined object, so the whole plate is still masked.
 
-Masking disables to the native adaptive bbox (stock probes every cell of it,
-`masked=False`, `source=none`) only when the polygon source itself cannot carry
-the run — polygons all outside the mesh, the membership pass aborting, or fewer
-than 3 cells surviving margin growth (table above).
+Masking hands probing back to stock (`masked=False`) for any reason in the
+table above — not only when the polygon source cannot carry the run. The
+`source=` field reports what actually ran: the pre-check disables (masking not
+applicable) and a membership abort stamp `source=none`, because no object rule
+ran or it aborted before stamping; a `<3` or kept-every-cell disable instead
+re-stamps the source that ran, so a derived mode that fell back to polygon
+before hitting `<3` reads `source=polygon (fallback: <why>)` together with the
+`— <reason>` suffix, never a bare `source=none`.
 
 The `<why>` strings, verbatim: `no [virtual_sdcard] configured`,
 `no print file loaded`, `no layer marker found — cannot establish layer-1

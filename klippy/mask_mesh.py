@@ -42,6 +42,14 @@ KNOWN_GOOD = ("fe4eb865", "29d4ec2")
 
 OBJECT_SOURCES = ("polygon", "footprint", "island-bbox", "hybrid")
 
+# The polygon source probes the slicer's projection only, so a polygon
+# fallback never measures brim/raft contact outside the objects. BOTH
+# polygon-fallback routes — the parse-time _derivation_failure and the
+# in-loop derived_masks handler — disclose this with the SAME clause, so a
+# downgrade is never quiet about lost coverage (review-round-4 A-1).
+_PROJECTION_CAVEAT = ("(projection only; brim/raft contact outside"
+                      " the objects is not probed)")
+
 # bed_mesh.ZrefMode is a plain int-constant class (bed_mesh.py:318);
 # str(mode) is '2', NEVER '...PROBE' — compare numerically.
 ZREF_MODE_PROBE = 2
@@ -445,6 +453,10 @@ class MaskMesh:
             # law: kept = cells actually probed)
             self._last_run = {'masked': False, 'kept': len(base),
                               'total': len(base), 'reason': reason}
+            # a pre-check disable runs BEFORE any margin is derived: clear
+            # the previous run's margin so it is never attributed to this
+            # one (how-it-works diagnostics law; review-round-4 A-4)
+            self._last_margin = None
             # round-2 F3: this path was fully silent while installation.md
             # promises 'grep mask_mesh klippy.log gives the detail' —
             # _disable's reasons reach the log via _respond, mirror that:
@@ -546,7 +558,9 @@ class MaskMesh:
                     # pass (the round-3 KeyError('polygon') regression)
                     note = "derived masks failed (%s)" % exc
                     self._respond("object_source '%s': %s — polygon"
-                                  " source used" % (configured_source, note))
+                                  " source used %s"
+                                  % (configured_source, note,
+                                     _PROJECTION_CAVEAT))
                     source = 'polygon'
                     source_note = "fallback: %s" % note
                     fp_mem = poly_mem = islands_n = None
@@ -665,9 +679,8 @@ class MaskMesh:
         Returns 'polygon'; the caller records the reason as source_note.
         """
         self._respond("object_source '%s': first layer unavailable"
-                      " (%s) — polygon source used (projection only;"
-                      " brim/raft contact outside the objects is not"
-                      " probed)" % (configured, why))
+                      " (%s) — polygon source used %s"
+                      % (configured, why, _PROJECTION_CAVEAT))
         return 'polygon'
 
     def _stamp_source(self, source, islands_n, source_note):
