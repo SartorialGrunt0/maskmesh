@@ -40,8 +40,8 @@ MaskMesh is a Klipper plugin that probes only the points **within your object's 
 | Objects with small footprint but large silhouette | 33% | 24% | 8% |
 | Large curvy (S-shape) object | 86% | 78% | 71% |
 | Small object on each corner of the bed | 86% | 37% | 24% |
-| Wide rectangle | 31% | 31% | 31% |
-| 45-degree rectangle | 51% | 22% | 22% |
+| Wide rectangle | 57% | 57% | 57% |
+| 45-degree rectangle | 100% | 14% | 14% |
 
 Percentages are based on test objects on a 7x7 mesh grid. Results will vary by geometry and bed mesh configuration.
 
