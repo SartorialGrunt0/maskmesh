@@ -18,7 +18,7 @@ MaskMesh is a Klipper plugin that probes only the points **within your object's 
   - Probes only the points your objects' silhouette actually covers.
   - Optional `object_source` modes measure contact from the print's actual layer-1 extrusion instead of trusting the slicer's projection alone.
 * **No Klipper source changes**
-  - The adaptive seams are wrapped at startup and re-verified on every boot; an untested Klipper revision is flagged (`known_good=False`) rather than silently trusted.
+  - Uses a klipper plug-in that gets called using the stock bed_mesh_calibrate adaptive=1
 * **Stock output downstream**
   - The reconstructed mesh is a normal rectangular grid, so `ZMesh`, probing order, profiles, Mainsail maps, and `Z_TILT` all see exactly what they would with stock adaptive.
 
