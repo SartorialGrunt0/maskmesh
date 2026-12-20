@@ -643,7 +643,14 @@ class MaskMesh:
             if probe_path and probe_path[-1][:2] == ref[:2]:
                 probe_path.pop()
             probe_path.append(ref)
-            zref_pt = ref[:2]
+            # The footnote text claims the ref is NOT a lattice cell —
+            # only true when it sits off-lattice (the contract in
+            # docs/configuration.md). An on-lattice ref already carries
+            # its own glyph in the map. 1e-6 tolerance covers config
+            # float vs generated-lattice drift.
+            if not any(abs(ref[0] - x) < 1e-6 and abs(ref[1] - y) < 1e-6
+                       for y in ys for x in xs):
+                zref_pt = ref[:2]
         pm.probe_helper.update_probe_points(probe_path, 3)
         self._plan = {'path': plan['path'], 'fill': plan['fill'],
                       'base_points': base}
