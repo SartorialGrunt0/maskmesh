@@ -499,6 +499,7 @@ class MaskMesh:
         source_note = None
         islands_n = None
         fp_mem = segs = None
+        dinfo = None
         poly_mem = None
         derived_detail = None
         if source != 'polygon':
@@ -521,6 +522,7 @@ class MaskMesh:
                 source = self._derivation_failure(configured_source, why)
                 source_note = "fallback: %s" % why
         membership = path = None
+        floor_cells = set()          # min-coverage force-keeps of the pass
         for _ in range(3):
             if source == 'polygon':
                 try:
@@ -539,6 +541,7 @@ class MaskMesh:
                     self._respond("min-coverage: %d nearest cell(s) kept"
                                   " for object(s) between lattice points"
                                   % len(forced))
+                floor_cells = set(forced)
             else:
                 assert fl is not None   # _layer1_segments returned None otherwise
                 # ONE truth table with the corpus instrument, shared
@@ -569,6 +572,7 @@ class MaskMesh:
                     continue
                 membership = {"footprint": fp_mem, "hybrid": hy_mem,
                               "island-bbox": dinfo["bbox_mem"]}[source]
+                floor_cells = set()  # floor is polygon-path-only (law)
                 poly_mem = dinfo.get("poly_mem")
                 islands_n = dinfo["islands"]
                 derived_detail = (" segs=%d cells=%d islands=%d"
@@ -633,11 +637,13 @@ class MaskMesh:
         # trailing ref from the stock path and re-append exactly once.
         probe_path = [tuple(pt) for pt in plan['path']]
         zref_probe = pm.get_zero_ref_mode() == ZREF_MODE_PROBE
+        zref_pt = None
         if zref_probe:
             ref = tuple(pm.get_zero_ref_pos())
             if probe_path and probe_path[-1][:2] == ref[:2]:
                 probe_path.pop()
             probe_path.append(ref)
+            zref_pt = ref[:2]
         pm.probe_helper.update_probe_points(probe_path, 3)
         self._plan = {'path': plan['path'], 'fill': plan['fill'],
                       'base_points': base}
@@ -664,6 +670,15 @@ class MaskMesh:
                         derived_detail or "",
                         " ".join("%.1f,%.1f" % (p[0], p[1])
                                  for p in plan['path'])))
+        # verbose probe map: the console answer to "which points were
+        # actually touched?" — raw-mask 'o', margin-ring '+', floor-'F',
+        # interpolated '.', zero-ref noted. Pure rendering over data the
+        # masking pass already computed (no O(segs) work: the cost law);
+        # _respond logs it and echoes under verbose like every other
+        # diagnostic.
+        self._respond("\n".join(probe_map_lines(
+            xs, ys, membership, _map_core(xs, ys, polys, dinfo, source),
+            floor=floor_cells, zref=zref_pt)))
 
     def _derivation_failure(self, configured, why):
         """Fallback policy for a derived source that could not run.
@@ -741,6 +756,62 @@ class MaskMesh:
         if tail is not None:
             shim.append(tail)
         return shim
+
+
+def probe_map_lines(xs, ys, membership, core, floor=(), zref=None):
+    """ASCII rendering of a masked calibrate's lattice (the verbose
+    probe map). Rows print top-down (max y first): 'o' = probed through
+    the raw (margin-0) mask, '+' = probed via added margin, 'F' =
+    probed because the min-coverage floor forced it, '.' = interpolated
+    (fill plan). Pure function — callers emit via _respond (file log
+    always, console under verbose)."""
+    lx = ["%.1f" % v for v in xs]
+    ly = ["%.1f" % v for v in ys]
+    w = max([len(s) for s in lx + ly]) + 1
+    fset = set(floor)
+    lines = ["probe map %dx%d:" % (len(xs), len(ys)),
+             " " * (w + 1) + " ".join(s.rjust(w) for s in lx)]
+    for r in range(len(ys) - 1, -1, -1):
+        row = []
+        for c in range(len(xs)):
+            if membership[r][c]:
+                g = "F" if (r, c) in fset else ("o" if core[r][c] else "+")
+            else:
+                g = "."
+            row.append(g.rjust(w))
+        lines.append(ly[r].rjust(w) + " " + " ".join(row))
+    legend = ("legend: o probed  + probed via added margin"
+              "  . interpolated")
+    if fset:
+        legend += "  F probed (min-coverage floor)"
+    lines.append(legend)
+    if zref:
+        lines.append("zero-ref probed at %.1f,%.1f (bed reference,"
+                     " not a lattice cell)" % (zref[0], zref[1]))
+    return lines
+
+
+def _map_core(xs, ys, polys, dinfo, source):
+    """Margin-0 membership of the source that RAN (the map's 'o' set).
+    Reads data the masking pass already computed — the raster contact
+    set travels in derived_masks' info — and adds only per-cell
+    point-in-polygon tests (lattice x polygons, never an O(segs) loop
+    or a re-rasterize: the derivation-cost law bounds the heavy
+    passes, and this must not extend it)."""
+    if source == 'polygon':
+        return mg.build_membership(xs, ys, polys, 0.0)
+    if source == 'hybrid':
+        raster = dinfo["raster_cells"]
+        poly0 = mg.build_membership(xs, ys, polys, 0.0)
+        return [[(r, c) in raster and poly0[r][c] for c in range(len(xs))]
+                for r in range(len(ys))]
+    if source == 'footprint':
+        raster = dinfo["raster_cells"]
+        return [[(r, c) in raster for c in range(len(xs))]
+                for r in range(len(ys))]
+    boxes = dinfo["boxes"]            # island-bbox core: boxes at margin 0
+    return [[any(b[0] <= x <= b[2] and b[1] <= y <= b[3] for b in boxes)
+             for x in xs] for y in ys]
 
 
 def load_config(config):

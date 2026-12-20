@@ -509,6 +509,7 @@ def derived_masks(gx, gy, segs, polys, margin, tick=None):
                            for b in boxes))
         bbox_mem.append(row)
     info = {"islands": len(isl), "boxes": boxes, "cells": len(cells),
+            "raster_cells": set(cells),
             "outside": n_out, "bbox_mem": bbox_mem, "poly_mem": poly_mem,
             "cond_footprint": _conditioning(footprint_mem),
             "cond_hybrid": _conditioning(hybrid_mem),

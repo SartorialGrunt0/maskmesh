@@ -1210,3 +1210,151 @@ def test_maskmesh_set_rejects_non_numeric_coordinates():
     with pytest.raises(_Err):
         mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=json.dumps(
             [[[0, 0], ["a", "b"], [1, 1]]])))
+
+
+# ---------------------------------------------------------------------
+# verbose probe map: o probed, + added margin, F floor, . interpolated
+
+def _glyph_grid(map_msg):
+    """Parse probe_map_lines output into (header, [(y_label, glyphs)]).
+    Message shape: header, x-ruler, rows (top-down), legend, optional
+    zero-ref note — legend/zero-ref lines are excluded from rows."""
+    body = map_msg.splitlines()
+    head = body[0].split("mask_mesh: ")[-1]      # _respond prefixes line 1
+    assert head.startswith("probe map "), body[0]
+    leg_idx = next(i for i, ln in enumerate(body)
+                   if ln.startswith("legend:"))
+    rows = []
+    for ln in body[2:leg_idx]:
+        parts = ln.split()
+        rows.append((parts[0], parts[1:]))
+    return body[0], rows
+
+
+def test_probe_map_lines_glyphs_rows_and_legend():
+    xs = [10.0, 60.0, 110.0]
+    ys = [10.0, 60.0]
+    membership = [[True, True, False],
+                  [False, True, False]]      # rows follow ys, cols xs
+    core = [[False, True, False],
+            [False, True, False]]
+    lines = mm_mod.probe_map_lines(xs, ys, membership, core)
+    header, rows = _glyph_grid("\n".join(lines))
+    assert [r[0] for r in rows] == ["60.0", "10.0"]      # top-down (max y first)
+    assert [g for _, g in rows] == [[".", "o", "."],
+                                    ["+", "o", "."]]
+    legend = lines[-1]
+    assert "o probed" in legend and "+ probed via added margin" in legend
+    assert ". interpolated" in legend
+    assert "F" not in legend.split("interpolated")[1]    # no floor, no F key
+
+
+def test_probe_map_lines_floor_and_zref_notes():
+    xs = ys = [50.0, 100.0]
+    membership = [[True, True], [True, False]]
+    core = [[False, False], [False, False]]
+    lines = mm_mod.probe_map_lines(xs, ys, membership, core,
+                                   floor={(0, 1)}, zref=(250.0, 10.0))
+    assert lines[-1].startswith("zero-ref probed at 250.0,10.0")
+    assert lines[-2].startswith("legend:")
+    _, rows = _glyph_grid("\n".join(lines[:-1]))
+    # row y=100 first (top-down): (0-based membership rows follow ys)
+    assert rows[0][1] == ["+", "."] and rows[1][1] == ["+", "F"]
+    assert "F probed (min-coverage floor)" in lines[-2]
+
+
+def test_probe_map_echoed_after_masked_calibrate():
+    mm, pm, bmc = make()
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+    mm._adaptive = True
+    cal = FakeGcmd()
+    pm.start_probe(cal)
+    resp = cal['_responses']
+    flat = "\n".join(resp)
+    # the existing echo line is untouched, byte-for-byte
+    assert "masked calibrate: 4/16 cells probed (margin 25.00 auto)" in flat
+    maps = [m for m in resp if "probe map" in m]
+    assert len(maps) == 1
+    cal_idx = next(i for i, m in enumerate(resp) if "masked calibrate" in m)
+    assert resp.index(maps[0]) > cal_idx
+    _, rows = _glyph_grid(maps[0])
+    glyphs = [g for _, row in rows for g in row]
+    assert glyphs.count("o") == 1 and glyphs.count("+") == 3
+    assert glyphs.count(".") == 12 and "F" not in glyphs
+    assert [y for y, _ in rows] == ["200.0", "150.0", "100.0", "50.0"]
+
+
+def test_probe_map_absent_when_passthrough():
+    # keep-every-cell is not a masked outcome: no map (a wall of 'o'
+    # would misrepresent it), only the existing reason record
+    mm, pm, bmc = make()
+    big = json.dumps([[[40.0, 40.0], [210.0, 40.0], [210.0, 210.0],
+                       [40.0, 210.0], [40.0, 40.0]]])
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=big))
+    mm._adaptive = True
+    pm.probe_helper.points = _serpentine(pm.base, XS, YS)
+    msgs = []
+    mm._respond = msgs.append
+    mm._apply_mask(pm)
+    assert mm._last_run['masked'] is False
+    assert not any("probe map" in m for m in msgs)
+
+
+def test_probe_map_echo_gated_by_verbose(caplog):
+    import logging
+    mm, pm, bmc = make(options={'verbose': False})
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+    mm._adaptive = True
+    cal = FakeGcmd()
+    with caplog.at_level(logging.INFO):
+        pm.start_probe(cal)
+    assert not any("probe map" in m for m in (cal.get('_responses') or []))
+    assert any("probe map" in r.getMessage() for r in caplog.records)
+
+
+def test_probe_map_forced_floor_cell_gets_glyph():
+    # triangle between lattice points: min-coverage force-keeps (100,50)
+    # which the map must show as F, not as the margin ring it also is
+    mm, pm, bmc = make()
+    polys = json.dumps([[[60.0, 60.0], [120.0, 60.0], [120.0, 120.0],
+                         [60.0, 120.0], [60.0, 60.0]],
+                        [[118.0, 18.0], [132.0, 18.0], [125.0, 32.0]]])
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=polys))
+    mm._adaptive = True
+    pm.probe_helper.points = _serpentine(pm.base, XS, YS)
+    msgs = []
+    mm._respond = msgs.append
+    mm._apply_mask(pm)
+    maps = [m for m in msgs if "probe map" in m]
+    assert len(maps) == 1
+    _, rows = _glyph_grid(maps[0])
+    glyphs = [g for _, row in rows for g in row]
+    assert glyphs.count("F") == 1 and glyphs.count("o") == 1
+    assert glyphs.count("+") == 2 and glyphs.count(".") == 12
+
+
+def test_probe_map_footprint_core_is_plastic_not_projection(tmp_path):
+    # raster-cell consumption: the 4 brim contact cells are probed
+    # core ('o'), NOT margin ('+') — if the wiring fell back to a
+    # polygon-core test they would render '+' (polygon ignores brim)
+    mm, pm, msgs = _run_source(tmp_path, 'footprint',
+                               _brim_gcode(tmp_path), [BLOB_POLY])
+    maps = [m for m in msgs if "probe map" in m]
+    assert len(maps) == 1
+    _, rows = _glyph_grid(maps[0])
+    glyphs = [g for _, row in rows for g in row]
+    assert glyphs.count("o") == 8 and "+" not in glyphs
+
+
+def test_probe_map_notes_zref_probe():
+    mm, pm, bmc = make(zref_mode=ZREF_PROBE, zero_ref_pos=[250.0, 250.0])
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+    mm._adaptive = True
+    pm.probe_helper.points = _serpentine(pm.base, XS, YS)
+    msgs = []
+    mm._respond = msgs.append
+    mm._apply_mask(pm)
+    maps = [m for m in msgs if "probe map" in m]
+    assert len(maps) == 1
+    assert maps[0].splitlines()[-1].startswith(
+        "zero-ref probed at 250.0,250.0")

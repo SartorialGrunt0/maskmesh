@@ -755,3 +755,19 @@ def test_parse_stats_reports_started_objects(tmp_path):
     stats = {}
     parse_first_layer(write_gcode(tmp_path, lines), stats=stats)
     assert stats["starts"] == frozenset({"a"})
+
+
+def test_derived_masks_exposes_raster_cells_in_info():
+    # probe-map core: the margin-0 raster contact set must travel in
+    # info (the klippy layer must not recompute rasterize just to
+    # classify core vs margin-ring — derivation cost is a safety law)
+    gx = gy = [50.0, 100.0, 150.0, 200.0]
+    segs = [(45.0, 50.0, 55.0, 50.0), (195.0, 200.0, 205.0, 200.0)]
+    polys = [[[40.0, 40.0], [210.0, 40.0], [210.0, 210.0], [40.0, 210.0]]]
+    fp0, _hy0, info0 = fl.derived_masks(gx, gy, segs, polys, 0.0)
+    _fp1, _hy1, info1 = fl.derived_masks(gx, gy, segs, polys, 30.0)
+    assert info0["raster_cells"] == info1["raster_cells"]   # margin-free
+    assert set(info1["raster_cells"]) == {
+        (r, c) for r in range(4) for c in range(4) if fp0[r][c]}
+    assert set(info1["raster_cells"]) <= {
+        (r, c) for r in range(4) for c in range(4) if _fp1[r][c]}
