@@ -683,9 +683,19 @@ class MaskMesh:
         # masking pass already computed (no O(segs) work: the cost law);
         # _respond logs it and echoes under verbose like every other
         # diagnostic.
-        self._respond("\n".join(probe_map_lines(
-            xs, ys, membership, _map_core(xs, ys, polys, dinfo, source),
-            floor=floor_cells, zref=zref_pt)))
+        try:
+            self._respond("\n".join(probe_map_lines(
+                xs, ys, membership, _map_core(xs, ys, polys, dinfo, source),
+                floor=floor_cells, zref=zref_pt)))
+        except Exception as exc:
+            # The map renders AFTER the calibrate is committed
+            # (update_probe_points above): a render failure must degrade
+            # loudly, never take the committed calibrate down. The
+            # reachable vector is version skew — a stale first_layer.py
+            # without raster_cells, the add-a-file class this repo has
+            # been bitten by before.
+            self._respond("probe map unavailable (%s: %s)"
+                          % (type(exc).__name__, exc))
 
     def _derivation_failure(self, configured, why):
         """Fallback policy for a derived source that could not run.
