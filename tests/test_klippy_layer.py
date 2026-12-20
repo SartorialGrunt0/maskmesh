@@ -1255,7 +1255,11 @@ def test_probe_map_lines_floor_and_zref_notes():
     core = [[False, False], [False, False]]
     lines = mm_mod.probe_map_lines(xs, ys, membership, core,
                                    floor={(0, 1)}, zref=(250.0, 10.0))
-    assert lines[-1].startswith("zero-ref probed at 250.0,10.0")
+    # full-string pin: the '(bed reference, not a lattice cell)' tail
+    # carries the off-lattice contract docs/configuration.md states —
+    # a prefix-only pin cannot see a tail revert
+    assert lines[-1] == ("zero-ref probed at 250.0,10.0 (bed reference,"
+                         " not a lattice cell)")
     assert lines[-2].startswith("legend:")
     _, rows = _glyph_grid("\n".join(lines[:-1]))
     # row y=100 first (top-down): (0-based membership rows follow ys)
@@ -1344,6 +1348,9 @@ def test_probe_map_footprint_core_is_plastic_not_projection(tmp_path):
     _, rows = _glyph_grid(maps[0])
     glyphs = [g for _, row in rows for g in row]
     assert glyphs.count("o") == 8 and "+" not in glyphs
+    # law lock: ensure_min_coverage is polygon-path-only, so a derived
+    # map can never carry an F glyph (the :575-per-loop reset)
+    assert "F" not in glyphs
 
 
 def test_probe_map_notes_zref_probe():
@@ -1356,5 +1363,106 @@ def test_probe_map_notes_zref_probe():
     mm._apply_mask(pm)
     maps = [m for m in msgs if "probe map" in m]
     assert len(maps) == 1
-    assert maps[0].splitlines()[-1].startswith(
-        "zero-ref probed at 250.0,250.0")
+    # full-string pin: off-lattice ref keeps the footnote, tail intact
+    assert maps[0].splitlines()[-1] == (
+        "zero-ref probed at 250.0,250.0 (bed reference, not a lattice"
+        " cell)")
+
+
+def test_probe_map_zref_note_gated_off_lattice():
+    # docs/configuration.md contract: the footnote is noted when the
+    # zero-ref sits OFF-lattice. An on-lattice ref (150,150 here — the
+    # lattice is 50..200 step 50) already carries its own glyph; the
+    # '(bed reference, not a lattice cell)' text would be false.
+    mm, pm, bmc = make(zref_mode=ZREF_PROBE, zero_ref_pos=[150.0, 150.0])
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+    mm._adaptive = True
+    pm.probe_helper.points = _serpentine(pm.base, XS, YS)
+    msgs = []
+    mm._respond = msgs.append
+    mm._apply_mask(pm)
+    maps = [m for m in msgs if "probe map" in m]
+    assert len(maps) == 1
+    assert "zero-ref" not in maps[0]
+    # the ref-tail contract is untouched by the gate: still probed,
+    # still exactly once
+    assert len([p for p in pm.probe_helper.points
+                if p[:2] == (150.0, 150.0)]) == 1
+
+
+def test_probe_map_no_zref_note_when_ref_disabled():
+    # Negative direction: a ZREF_DISABLED run must never carry the
+    # footnote (a leak that fetches the ref unconditionally would
+    # emit a spurious note on every masked calibrate)
+    mm, pm, bmc = make()          # zref_mode defaults to ZREF_DISABLED
+    mm.cmd_MASKMESH_SET(FakeGcmd(POLYGONS=SQUARE))
+    mm._adaptive = True
+    pm.probe_helper.points = _serpentine(pm.base, XS, YS)
+    msgs = []
+    mm._respond = msgs.append
+    mm._apply_mask(pm)
+    maps = [m for m in msgs if "probe map" in m]
+    assert len(maps) == 1
+    assert "zero-ref" not in maps[0]
+
+
+def test_map_core_hybrid_requires_both_signals():
+    # hybrid core = raster AND margin-0 polygon membership. Cell (0,0)
+    # has plastic but sits outside the polygon: the AND must drop it.
+    # Dropping 'and poly0[r][c]' would render it 'o' (core [[T,F],..]).
+    xs = [10.0, 60.0]
+    ys = [10.0, 60.0]
+    polys = [[[55.0, 55.0], [65.0, 55.0], [65.0, 65.0], [55.0, 65.0]]]
+    dinfo = {"raster_cells": {(0, 0), (1, 1)}}
+    core = mm_mod._map_core(xs, ys, polys, dinfo, 'hybrid')
+    assert core == [[False, False], [False, True]]
+
+
+def test_map_core_island_bbox_reads_margin0_boxes():
+    # island-bbox core = the margin-0 island boxes, never the dilated
+    # bbox_mem membership. The decoy bbox_mem is all-True: a core that
+    # consulted it (the dilated-membership regression) renders every
+    # cell and fails this pin.
+    xs = [10.0, 60.0, 110.0]
+    ys = [10.0, 60.0]
+    dinfo = {"boxes": [(55.0, 55.0, 65.0, 65.0)],
+             "bbox_mem": [[True, True, True], [True, True, True]],
+             "raster_cells": set()}
+    core = mm_mod._map_core(xs, ys, [], dinfo, 'island-bbox')
+    assert core == [[False, False, False], [False, True, False]]
+
+
+def test_probe_map_hybrid_glyphs_drop_brim(tmp_path):
+    # hybrid's AND keeps the brim row OUT of the probed set entirely:
+    # '.' glyphs, not 'o'/'+' (brim is outside the polygon, so a
+    # membership-AND drop would surface it as '+').
+    mm, pm, msgs = _run_source(tmp_path, 'hybrid',
+                               _brim_gcode(tmp_path), [BLOB_POLY])
+    maps = [m for m in msgs if "probe map" in m]
+    assert len(maps) == 1
+    _, rows = _glyph_grid(maps[0])
+    glyphs = [g for _, row in rows for g in row]
+    assert glyphs.count("o") == 4          # the blob cells only
+    assert "+" not in glyphs and "F" not in glyphs
+    assert len(pm.probe_helper.points or []) == 4
+
+
+def test_probe_map_failure_degrades_loudly_not_fatal(tmp_path, monkeypatch):
+    # The map renders AFTER update_probe_points commits the calibrate:
+    # a render-time failure (stale first_layer.py without raster_cells
+    # — the add-a-file skew class) must degrade loudly, never take the
+    # committed calibrate down with it.
+    real = mm_mod.fl.derived_masks
+
+    def stale(*a, **k):
+        fp, hy, info = real(*a, **k)
+        info.pop("raster_cells", None)      # simulate a pre-map build
+        return fp, hy, info
+
+    monkeypatch.setattr(mm_mod.fl, 'derived_masks', stale)
+    mm, pm, msgs = _run_source(tmp_path, 'footprint', _arch_gcode(tmp_path),
+                               [ARCH_POLY])
+    assert mm.get_status(0)['masked'] is True       # calibrate committed
+    assert len(pm.probe_helper.points or []) == 8   # mask still applied
+    assert any(m.startswith("probe map unavailable") for m in msgs)
+    assert not any(m.startswith("probe map 4x4") for m in msgs)
